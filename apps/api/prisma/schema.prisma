@@ -1,0 +1,102 @@
+// Week 1: identity, workspaces, funnels and immutable published versions.
+// Events, experiments, payments and the webhook inbox arrive in later migrations (see docs/SPEC.md §6).
+
+generator client {
+  provider     = "prisma-client"
+  output       = "../src/generated/prisma"
+  moduleFormat = "cjs"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum Role {
+  owner
+  viewer
+}
+
+model User {
+  id          String       @id @default(uuid()) @db.Uuid
+  email       String       @unique
+  createdAt   DateTime     @default(now())
+  memberships Membership[]
+  sessions    Session[]
+}
+
+/// Only the SHA-256 of the token is stored: a database leak does not leak live sessions.
+model Session {
+  tokenHash  String   @id
+  userId     String   @db.Uuid
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt  DateTime @default(now())
+  expiresAt  DateTime
+  lastSeenAt DateTime @default(now())
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+/// One-time sign-in link. Hashed like sessions, single use, short TTL.
+model MagicLinkToken {
+  tokenHash String    @id
+  email     String
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([email, createdAt])
+}
+
+model Workspace {
+  id        String       @id @default(uuid()) @db.Uuid
+  name      String
+  slug      String       @unique
+  /// Demo workspace: everyone can look, nobody can change.
+  readOnly  Boolean      @default(false)
+  createdAt DateTime     @default(now())
+  members   Membership[]
+  funnels   Funnel[]
+}
+
+model Membership {
+  userId      String    @db.Uuid
+  workspaceId String    @db.Uuid
+  role        Role
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@id([userId, workspaceId])
+  @@index([workspaceId])
+}
+
+model Funnel {
+  id                String          @id @default(uuid()) @db.Uuid
+  workspaceId       String          @db.Uuid
+  workspace         Workspace       @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  name              String
+  slug              String
+  /// Editable config. Shape-validated on save, graph-validated on publish.
+  draft             Json
+  /// Bumped on every save; clients send it back for optimistic locking.
+  revision          Int             @default(0)
+  publishedVersion  Int?
+  /// Draft revision that was published last; differs from `revision` when there are unpublished changes.
+  publishedRevision Int?
+  createdAt         DateTime        @default(now())
+  updatedAt         DateTime        @updatedAt
+  versions          FunnelVersion[]
+
+  @@unique([workspaceId, slug])
+}
+
+/// Immutable snapshot served to visitors. Never updated, only inserted.
+model FunnelVersion {
+  funnelId    String   @db.Uuid
+  version     Int
+  config      Json
+  publishedAt DateTime @default(now())
+  funnel      Funnel   @relation(fields: [funnelId], references: [id], onDelete: Cascade)
+
+  @@id([funnelId, version])
+}

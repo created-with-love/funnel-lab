@@ -1,0 +1,51 @@
+:root {
+  --bg: #f7f7fb;
+  --surface: #ffffff;
+  --text: #16161d;
+  --muted: #5d6170;
+  --border: #e3e4ec;
+  --primary: #4f46e5;
+  --primary-text: #ffffff;
+  --danger: #c0262d;
+  --success: #12805c;
+  --radius: 10px;
+  --shadow: 0 1px 2px rgb(16 24 40 / 6%), 0 1px 3px rgb(16 24 40 / 8%);
+  font-family: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  color: var(--text);
+  background: var(--bg);
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; line-height: 1.5; }
+a { color: var(--primary); }
+h1, h2, h3 { line-height: 1.2; margin: 0 0 0.5rem; }
+
+.container { max-width: 1080px; margin: 0 auto; padding: 24px; }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); padding: 20px; }
+.stack { display: grid; gap: 12px; }
+.row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+.muted { color: var(--muted); }
+.small { font-size: 0.875rem; }
+
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  border: 1px solid var(--border); background: var(--surface); color: var(--text);
+  padding: 8px 14px; border-radius: 8px; font: inherit; cursor: pointer; text-decoration: none;
+}
+.btn:hover { border-color: #c9cbd8; }
+.btn:disabled { opacity: 0.55; cursor: not-allowed; }
+.btn-primary { background: var(--primary); border-color: var(--primary); color: var(--primary-text); }
+.btn-primary:hover { border-color: var(--primary); filter: brightness(1.06); }
+
+.input, .textarea {
+  width: 100%; font: inherit; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface);
+}
+.textarea { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.8rem; min-height: 520px; resize: vertical; }
+.input:focus-visible, .textarea:focus-visible, .btn:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
+label { display: grid; gap: 4px; font-size: 0.875rem; font-weight: 500; }
+
+.badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 0.75rem; background: #eef0ff; color: var(--primary); }
+.badge-warn { background: #fff4e5; color: #9a5b00; }
+.badge-ok { background: #e7f6ef; color: var(--success); }
+.error { color: var(--danger); font-size: 0.875rem; }
+.notice { padding: 10px 12px; border-radius: 8px; background: #fff4e5; color: #6b4300; font-size: 0.875rem; }

@@ -1,0 +1,9 @@
+packages:
+  - apps/*
+  - packages/*
+allowBuilds:
+  "@swc/core": true
+  esbuild: true
+  prisma: true
+  "@prisma/engines": true
+  sharp: true

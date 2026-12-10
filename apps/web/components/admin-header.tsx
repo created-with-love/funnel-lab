@@ -1,0 +1,37 @@
+'use client';
+
+import Link from 'next/link';
+import { useRouter } from 'next/navigation';
+import { useQueryClient } from '@tanstack/react-query';
+import { api } from '@/lib/api';
+import { useWorkspace } from '@/lib/queries';
+
+export function AdminHeader({ ws }: { ws: string }) {
+  const router = useRouter();
+  const queryClient = useQueryClient();
+  const { data: me, workspace } = useWorkspace(ws);
+
+  async function logout() {
+    await api('/auth/logout', { method: 'POST' });
+    queryClient.clear();
+    router.replace('/admin/login');
+  }
+
+  return (
+    <header style={{ borderBottom: '1px solid var(--border)', background: 'var(--surface)' }}>
+      <div className="container row" style={{ justifyContent: 'space-between', paddingBlock: 12 }}>
+        <div className="row">
+          <Link href={`/admin/${ws}`} style={{ fontWeight: 700, color: 'var(--text)', textDecoration: 'none' }}>
+            Funnel Lab
+          </Link>
+          {workspace && <span className="muted small">{workspace.name}</span>}
+          {workspace?.readOnly && <span className="badge badge-warn">read-only demo</span>}
+        </div>
+        <div className="row small">
+          <span className="muted">{me?.email}</span>
+          <button className="btn" onClick={logout}>Sign out</button>
+        </div>
+      </div>
+    </header>
+  );
+}

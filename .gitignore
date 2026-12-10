@@ -1,0 +1,12 @@
+node_modules
+dist
+.next
+.turbo
+coverage
+.env
+.env.*
+!.env.example
+*.tsbuildinfo
+apps/api/src/generated
+test-results
+playwright-report

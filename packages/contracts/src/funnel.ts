@@ -1,0 +1,172 @@
+import { z } from 'zod';
+
+/**
+ * Funnel config: the single source of truth for what a funnel looks like.
+ *
+ * Two levels of strictness:
+ * - `FunnelDraft` checks only the shape. Drafts are saved while the author is still editing,
+ *   so a half-finished graph (orphan step, missing paywall) must still be storable.
+ * - `FunnelConfig` adds graph rules (see `validateFunnelGraph`). Only configs that pass it can be published.
+ */
+
+const id = z
+  .string()
+  .min(1)
+  .max(40)
+  .regex(/^[a-z0-9][a-z0-9-]*$/, 'Use lowercase letters, digits and dashes');
+
+export const Option = z.object({
+  id,
+  label: z.string().min(1).max(80),
+});
+export type Option = z.infer<typeof Option>;
+
+export const Plan = z.object({
+  id,
+  title: z.string().min(1).max(60),
+  /** Price in minor units (cents) to avoid floating point money. */
+  priceCents: z.number().int().positive(),
+  currency: z.enum(['USD', 'EUR']),
+  interval: z.enum(['week', 'month', 'year']),
+  trialDays: z.number().int().min(0).max(30).default(0),
+  highlighted: z.boolean().default(false),
+});
+export type Plan = z.infer<typeof Plan>;
+
+const base = { id, title: z.string().min(1).max(120) };
+
+export const SingleChoiceStep = z.object({ ...base, type: z.literal('single'), options: z.array(Option).min(2).max(8) });
+export const MultiChoiceStep = z.object({
+  ...base,
+  type: z.literal('multi'),
+  options: z.array(Option).min(2).max(12),
+  max: z.number().int().min(1).optional(),
+});
+export const InfoStep = z.object({
+  ...base,
+  type: z.literal('info'),
+  body: z.string().max(600),
+  image: z.url().optional(),
+});
+export const EmailStep = z.object({ ...base, type: z.literal('email'), consentText: z.string().max(300).optional() });
+export const PaywallStep = z.object({
+  ...base,
+  type: z.literal('paywall'),
+  plans: z.array(Plan).min(1).max(4),
+  /** Named copy blocks. A/B tests can swap them per variant without touching the graph. */
+  copy: z.record(z.string(), z.string().max(300)).default({}),
+});
+
+export const Step = z.discriminatedUnion('type', [SingleChoiceStep, MultiChoiceStep, InfoStep, EmailStep, PaywallStep]);
+export type Step = z.infer<typeof Step>;
+export type StepType = Step['type'];
+
+/** Edge of the funnel graph. Without `when` it is the default edge of `from`. */
+export const Route = z.object({
+  from: id,
+  to: id,
+  when: z.object({ optionId: id }).optional(),
+});
+export type Route = z.infer<typeof Route>;
+
+export const Theme = z.object({
+  primary: z.string().regex(/^#[0-9a-f]{6}$/i, 'Hex colour like #4f46e5'),
+  radius: z.number().int().min(0).max(24).default(12),
+});
+
+export const FunnelDraft = z.object({
+  theme: Theme,
+  steps: z.array(Step).min(1).max(40),
+  routes: z.array(Route).max(200),
+});
+export type FunnelDraft = z.infer<typeof FunnelDraft>;
+
+export interface GraphIssue {
+  /** Path inside the config, e.g. ["routes", 3, "to"]. */
+  path: (string | number)[];
+  message: string;
+}
+
+/**
+ * Graph rules for publishing:
+ * 1. step ids are unique, routes point to existing steps and options;
+ * 2. every non-paywall step has a default (unconditional) next step;
+ * 3. exactly one paywall, and it is terminal;
+ * 4. every step is reachable from the first one (no orphans);
+ * 5. no cycles (a user can always reach the paywall).
+ */
+export function validateFunnelGraph(config: FunnelDraft): GraphIssue[] {
+  const issues: GraphIssue[] = [];
+  const byId = new Map<string, Step>();
+
+  config.steps.forEach((step, i) => {
+    if (byId.has(step.id)) issues.push({ path: ['steps', i, 'id'], message: `Duplicate step id "${step.id}"` });
+    byId.set(step.id, step);
+  });
+
+  const outgoing = new Map<string, Route[]>();
+  config.routes.forEach((route, i) => {
+    const from = byId.get(route.from);
+    if (!from) issues.push({ path: ['routes', i, 'from'], message: `Unknown step "${route.from}"` });
+    if (!byId.has(route.to)) issues.push({ path: ['routes', i, 'to'], message: `Unknown step "${route.to}"` });
+    if (from && route.when) {
+      const options = from.type === 'single' || from.type === 'multi' ? from.options : [];
+      if (!options.some((o) => o.id === route.when!.optionId)) {
+        issues.push({ path: ['routes', i, 'when', 'optionId'], message: `Step "${from.id}" has no option "${route.when.optionId}"` });
+      }
+    }
+    if (from?.type === 'paywall') issues.push({ path: ['routes', i, 'from'], message: 'Paywall must be the last step' });
+    outgoing.set(route.from, [...(outgoing.get(route.from) ?? []), route]);
+  });
+
+  const paywalls = config.steps.filter((s) => s.type === 'paywall');
+  if (paywalls.length !== 1) issues.push({ path: ['steps'], message: `Funnel needs exactly one paywall, found ${paywalls.length}` });
+
+  config.steps.forEach((step, i) => {
+    if (step.type === 'paywall') return;
+    const routes = outgoing.get(step.id) ?? [];
+    const defaults = routes.filter((r) => !r.when);
+    if (defaults.length === 0) issues.push({ path: ['steps', i], message: `Step "${step.id}" has no default next step` });
+    if (defaults.length > 1) issues.push({ path: ['steps', i], message: `Step "${step.id}" has ${defaults.length} default routes` });
+  });
+
+  const first = config.steps[0];
+  if (first) {
+    // DFS with colours: grey = on the current path (a back edge means a cycle), black = done.
+    const colour = new Map<string, 'grey' | 'black'>();
+    const cycles = new Set<string>();
+    const visit = (stepId: string) => {
+      colour.set(stepId, 'grey');
+      for (const route of outgoing.get(stepId) ?? []) {
+        if (!byId.has(route.to)) continue;
+        const c = colour.get(route.to);
+        if (c === 'grey') cycles.add(`${stepId} → ${route.to}`);
+        else if (!c) visit(route.to);
+      }
+      colour.set(stepId, 'black');
+    };
+    visit(first.id);
+    for (const edge of cycles) issues.push({ path: ['routes'], message: `Cycle: ${edge}` });
+    config.steps.forEach((step, i) => {
+      if (!colour.has(step.id)) issues.push({ path: ['steps', i], message: `Step "${step.id}" is unreachable from the first step` });
+    });
+  }
+
+  return issues;
+}
+
+/** Publishable config: shape + graph rules. */
+export const FunnelConfig = FunnelDraft.superRefine((config, ctx) => {
+  for (const issue of validateFunnelGraph(config)) ctx.addIssue({ code: 'custom', path: issue.path, message: issue.message });
+});
+export type FunnelConfig = z.infer<typeof FunnelConfig>;
+
+/**
+ * Next step for an answer. Conditional routes win over the default one;
+ * for multi-choice the first matching option (in route order) wins.
+ */
+export function nextStepId(config: FunnelDraft, fromId: string, answer: string[] = []): string | null {
+  const routes = config.routes.filter((r) => r.from === fromId);
+  const conditional = routes.find((r) => r.when && answer.includes(r.when.optionId));
+  return (conditional ?? routes.find((r) => !r.when))?.to ?? null;
+}

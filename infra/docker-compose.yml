@@ -1,0 +1,15 @@
+# Local Postgres for those who prefer Docker over a system install.
+# Then use DATABASE_URL=postgresql://postgres:postgres@localhost:5433/funnel_lab
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: funnel_lab
+    ports: ['5433:5432']
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./init-test-db.sql:/docker-entrypoint-initdb.d/init-test-db.sql:ro
+volumes:
+  pgdata:

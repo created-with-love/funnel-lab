@@ -1,0 +1,84 @@
+'use client';
+
+import { MagicLinkRequest } from '@funnel-lab/contracts';
+import { useRouter, useSearchParams } from 'next/navigation';
+import { Suspense, useState, type FormEvent } from 'react';
+import { api, ApiError } from '@/lib/api';
+
+function LoginForm() {
+  const router = useRouter();
+  const next = useSearchParams().get('next') ?? '/admin';
+  const [email, setEmail] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [devLink, setDevLink] = useState<string | null>(null);
+  const [sent, setSent] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    // Same zod schema as the API: instant feedback, and the server still validates.
+    const parsed = MagicLinkRequest.safeParse({ email });
+    if (!parsed.success) return setError('Enter a valid email');
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await api<{ sent: boolean; devLink?: string }>('/auth/magic-link', { method: 'POST', body: parsed.data });
+      setSent(true);
+      setDevLink(res.devLink ?? null);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Something went wrong');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function demo() {
+    setBusy(true);
+    try {
+      await api('/auth/demo', { method: 'POST' });
+      router.replace('/admin');
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Demo is unavailable');
+      setBusy(false);
+    }
+  }
+
+  return (
+    <main className="container" style={{ maxWidth: 440, paddingTop: 80 }}>
+      <div className="card stack">
+        <h1>Sign in</h1>
+        {sent ? (
+          <div className="stack">
+            <p>We sent a sign-in link to <b>{email}</b>. It works once and expires in 15 minutes.</p>
+            {devLink && (
+              <p className="notice">
+                Email delivery is not connected yet. <a href={`${devLink}&next=${encodeURIComponent(next)}`}>Open the sign-in link</a>
+              </p>
+            )}
+          </div>
+        ) : (
+          <form className="stack" onSubmit={submit} noValidate>
+            <label>
+              Email
+              <input className="input" type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} required />
+            </label>
+            {error && <p className="error" role="alert">{error}</p>}
+            <button className="btn btn-primary" disabled={busy}>Send me a link</button>
+          </form>
+        )}
+        <hr style={{ border: 0, borderTop: '1px solid var(--border)', width: '100%' }} />
+        <button className="btn" onClick={demo} disabled={busy}>
+          Look around the read-only demo
+        </button>
+      </div>
+    </main>
+  );
+}
+
+export default function LoginPage() {
+  return (
+    <Suspense>
+      <LoginForm />
+    </Suspense>
+  );
+}

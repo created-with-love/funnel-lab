@@ -1,0 +1,42 @@
+import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Patch, Post, UseGuards } from '@nestjs/common';
+import { CreateFunnelRequest, UpdateFunnelRequest } from '@funnel-lab/contracts';
+import { CurrentWorkspace, type WorkspaceContext } from '../common/http';
+import { ZodPipe } from '../common/zod.pipe';
+import { WorkspaceGuard } from '../workspaces/workspace.guard';
+import { FunnelsService } from './funnels.service';
+
+@Controller('workspaces/:ws/funnels')
+@UseGuards(WorkspaceGuard)
+export class FunnelsController {
+  constructor(private readonly funnels: FunnelsService) {}
+
+  @Get()
+  list(@CurrentWorkspace() ws: WorkspaceContext) {
+    return this.funnels.list(ws.id);
+  }
+
+  @Post()
+  create(@CurrentWorkspace() ws: WorkspaceContext, @Body(new ZodPipe(CreateFunnelRequest)) body: CreateFunnelRequest) {
+    return this.funnels.create(ws.id, body);
+  }
+
+  @Get(':id')
+  get(@CurrentWorkspace() ws: WorkspaceContext, @Param('id', ParseUUIDPipe) id: string) {
+    return this.funnels.get(ws.id, id);
+  }
+
+  @Patch(':id')
+  update(
+    @CurrentWorkspace() ws: WorkspaceContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(new ZodPipe(UpdateFunnelRequest)) body: UpdateFunnelRequest,
+  ) {
+    return this.funnels.update(ws.id, id, body);
+  }
+
+  @Post(':id/publish')
+  @HttpCode(201)
+  publish(@CurrentWorkspace() ws: WorkspaceContext, @Param('id', ParseUUIDPipe) id: string) {
+    return this.funnels.publish(ws.id, id);
+  }
+}
