@@ -1,25 +1,19 @@
 'use client';
 
-import type { Plan } from '@funnel-lab/contracts';
 import { useRouter } from 'next/navigation';
 import { useEffect, useRef, useState, type CSSProperties, type FormEvent } from 'react';
 import { preload } from 'react-dom';
-import { readAnswers, saveAnswer, track, utmProps, type Answers } from '@/lib/funnel-client';
+import { saveAnswer, track, utmProps } from '@/lib/funnel-client';
 import type { StepProps } from '@/lib/public-api';
 import styles from './funnel.module.css';
-
-const price = (plan: Plan) =>
-  new Intl.NumberFormat('en-US', { style: 'currency', currency: plan.currency }).format(plan.priceCents / 100);
+import { Paywall } from './paywall';
 
 /** One step of a public funnel. Rendered on the server; this island only adds the interaction. */
-export function FunnelStep({ funnel, step, isFirst, progress, next, prefetch, answerLabels }: StepProps) {
+export function FunnelStep({ funnel, step, isFirst, progress, next, prefetch, answerLabels, emailStepId }: StepProps) {
   const router = useRouter();
   const viewed = useRef(false);
   const [selected, setSelected] = useState<string[]>([]);
   const [email, setEmail] = useState('');
-  const [plan, setPlan] = useState(() => (step.type === 'paywall' ? (step.plans.find((p) => p.highlighted) ?? step.plans[0])!.id : ''));
-  const [answers, setAnswers] = useState<Answers | null>(null);
-  const [checkoutNote, setCheckoutNote] = useState(false);
 
   useEffect(() => {
     if (viewed.current) return; // React strict mode runs effects twice in development
@@ -29,7 +23,6 @@ export function FunnelStep({ funnel, step, isFirst, progress, next, prefetch, an
     // 'full': the step's data too, not only the route tree (the default for pages that are not prerendered at build).
     prefetch.urls.forEach((url) => router.prefetch(url, { kind: 'full' }));
     prefetch.images.forEach((src) => preload(src, { as: 'image' }));
-    if (step.type === 'paywall') setAnswers(readAnswers(funnel));
   }, [funnel, step, isFirst, prefetch, router]);
 
   function complete(answer: string[], props?: Record<string, string>) {
@@ -119,47 +112,7 @@ export function FunnelStep({ funnel, step, isFirst, progress, next, prefetch, an
         </form>
       )}
 
-      {step.type === 'paywall' && (
-        <div className={styles.stack}>
-          {step.copy['headline'] && <p className={styles.body}>{step.copy['headline']}</p>}
-          {/* Fixed height: the answers appear after hydration without moving anything below (CLS = 0). */}
-          <p className={styles.summary} aria-live="polite">
-            {answers &&
-              Object.entries(answerLabels)
-                .flatMap(([stepId, labels]) => (answers[stepId] ?? []).map((id) => labels[id]).filter(Boolean))
-                .join(' · ')}
-          </p>
-          <fieldset className={styles.plans}>
-            <legend className={styles.hint}>Choose your plan</legend>
-            {step.plans.map((p) => (
-              <label key={p.id} className={styles.plan} data-checked={plan === p.id || undefined}>
-                <input type="radio" name="plan" value={p.id} checked={plan === p.id} onChange={() => setPlan(p.id)} />
-                <span className={styles.planTitle}>
-                  {p.title}
-                  {p.highlighted && <span className={styles.badge}>Most popular</span>}
-                </span>
-                <span className={styles.planPrice}>
-                  {price(p)} / {p.interval}
-                  {p.trialDays > 0 && <small> · {p.trialDays}-day free trial</small>}
-                </span>
-              </label>
-            ))}
-          </fieldset>
-          <button
-            type="button"
-            className={styles.cta}
-            onClick={() => {
-              track(funnel, 'checkout_start', step.id, { plan });
-              setCheckoutNote(true);
-            }}
-          >
-            {step.copy['cta'] ?? 'Continue'}
-          </button>
-          <p className={styles.hint} role="status">
-            {checkoutNote && 'Checkout is coming in the next release. Nothing was charged.'}
-          </p>
-        </div>
-      )}
+      {step.type === 'paywall' && <Paywall funnel={funnel} step={step} answerLabels={answerLabels} emailStepId={emailStepId} />}
     </main>
   );
 }

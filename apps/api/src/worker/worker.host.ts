@@ -3,10 +3,12 @@ import { UnrecoverableError, Worker, type Job } from 'bullmq';
 import { ENV, type Env } from '../config/env';
 import { JOBS, QUEUES, backoffDelay, type JobName, type QueueName } from '../queue/jobs';
 import { QueueService } from '../queue/queue.service';
-import { JobHandlers } from './job-handlers';
+import { JobHandlers, type JobContext } from './job-handlers';
 
 /** How many jobs of each queue one process runs at the same time. */
-const CONCURRENCY: Record<QueueName, number> = { funnels: 10, email: 5, maintenance: 1 };
+// webhooks: each job holds one database connection for its transaction and may need a second one (FakeProvider's
+// lookup); 4 × 2 plus the relay and maintenance stays within the pool (DATABASE_POOL_SIZE, 10 by default).
+const CONCURRENCY: Record<QueueName, number> = { funnels: 10, email: 5, maintenance: 1, webhooks: 4, 'fake-provider': 5 };
 /** How long shutdown waits for running jobs. Closing also waits for Redis, which may never come back. */
 const SHUTDOWN_GRACE_MS = 10_000;
 
@@ -52,6 +54,7 @@ export class WorkerHost implements OnApplicationBootstrap, OnApplicationShutdown
     await this.queues
       .get('maintenance')
       .upsertJobScheduler('outbox-cleanup', { every: 3600_000 }, { name: 'outbox.cleanup', data: {} });
+    await this.queues.get('maintenance').upsertJobScheduler('webhook-sweep', { every: 300_000 }, { name: 'webhook.sweep', data: {} });
     this.logger.log(`Consuming ${QUEUES.join(', ')}`);
   }
 
@@ -80,7 +83,8 @@ export class WorkerHost implements OnApplicationBootstrap, OnApplicationShutdown
       const issues = payload.error.issues.map((i) => `${i.path.join('.') || '(root)'}: ${i.message}`).join('; ');
       throw new UnrecoverableError(`Invalid payload: ${issues}`);
     }
-    const handler = this.jobs.handlers[job.name as JobName] as (p: unknown) => Promise<unknown>;
-    return handler(payload.data);
+    const handler = this.jobs.handlers[job.name as JobName] as (p: unknown, ctx: JobContext) => Promise<unknown>;
+    const attempt = job.attemptsMade + 1;
+    return handler(payload.data, { attempt, final: attempt >= (job.opts.attempts ?? 1) });
   }
 }

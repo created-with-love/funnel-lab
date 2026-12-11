@@ -46,5 +46,7 @@ export const FunnelStats = z.object({
   visitors: z.number().int(),
   steps: z.array(z.object({ stepId: z.string(), views: z.number().int(), completes: z.number().int() })),
   checkoutStarts: z.number().int(),
+  /** Checkouts confirmed by the payment provider (webhook), not by the browser. */
+  purchases: z.number().int(),
 });
 export type FunnelStats = z.infer<typeof FunnelStats>;

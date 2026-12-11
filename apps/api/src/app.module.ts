@@ -13,6 +13,9 @@ import { FunnelsModule } from './funnels/funnels.module';
 import { HealthController } from './health/health.controller';
 import { OpsController } from './health/ops.controller';
 import { OutboxModule } from './outbox/outbox.module';
+import { FakeProviderController } from './payments/fake/fake-provider.controller';
+import { PaymentsController } from './payments/payments.controller';
+import { PaymentsModule } from './payments/payments.module';
 import { PrismaModule } from './prisma/prisma.module';
 import { PublicFunnelsController } from './public/public-funnels.controller';
 import { PublicFunnelsModule } from './public/public-funnels.module';
@@ -48,8 +51,9 @@ export class AppModule {
         FunnelsModule,
         EventsModule,
         PublicFunnelsModule,
+        PaymentsModule,
       ],
-      controllers: [HealthController, OpsController, PublicFunnelsController],
+      controllers: [HealthController, OpsController, PublicFunnelsController, PaymentsController, FakeProviderController],
       providers: [
         { provide: ENV, useValue: env },
         { provide: EmailSender, useClass: LogEmailSender },

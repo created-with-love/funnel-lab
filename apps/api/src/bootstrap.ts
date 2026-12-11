@@ -15,6 +15,7 @@ export function configureApp(app: INestApplication) {
   // X-Forwarded-For; trusting more would let a client spoof its IP and dodge the limits.
   express.set('trust proxy', env.TRUST_PROXY_HOPS);
   // Funnel configs are the biggest bodies; anything above this is a mistake or an attack.
+  // The app is created with `rawBody: true`: webhook signatures are computed over the exact bytes the provider sent.
   express.useBodyParser('json', { limit: '256kb' });
   express.disable('x-powered-by');
   // Admin responses are per user: no shared cache (CDN, corporate proxy) may store them or serve them to

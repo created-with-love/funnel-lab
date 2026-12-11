@@ -2,6 +2,8 @@ import { DynamicModule, Module } from '@nestjs/common';
 import { CacheModule } from '../cache/cache.module';
 import { ENV, type Env } from '../config/env';
 import { EmailSender, LogEmailSender } from '../email/email.sender';
+import { OutboxModule } from '../outbox/outbox.module';
+import { PaymentsModule } from '../payments/payments.module';
 import { PrismaModule } from '../prisma/prisma.module';
 import { PublicFunnelsModule } from '../public/public-funnels.module';
 import { QueueModule } from '../queue/queue.module';
@@ -18,7 +20,7 @@ export class WorkerModule {
     return {
       module: WorkerModule,
       global: true,
-      imports: [PrismaModule, RedisModule, CacheModule, QueueModule, PublicFunnelsModule],
+      imports: [PrismaModule, RedisModule, CacheModule, QueueModule, OutboxModule, PublicFunnelsModule, PaymentsModule],
       providers: [
         { provide: ENV, useValue: env },
         { provide: EmailSender, useClass: LogEmailSender },

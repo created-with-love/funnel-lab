@@ -37,7 +37,7 @@ export async function createTestWorker() {
 export async function createTestApp(overrides: Record<string, string> = {}) {
   const env = testEnv(overrides);
   const moduleRef = await Test.createTestingModule({ imports: [AppModule.forRoot(env)] }).compile();
-  const app: INestApplication = configureApp(moduleRef.createNestApplication({ logger: false }));
+  const app: INestApplication = configureApp(moduleRef.createNestApplication({ logger: false, rawBody: true }));
   await app.init();
   const prisma = app.get(PrismaService);
   const redis = app.get(RedisService);
@@ -47,7 +47,7 @@ export async function createTestApp(overrides: Record<string, string> = {}) {
 /** Clean slate for every test: empty tables and an empty Redis database (cache, rate limits, queues). */
 export async function resetDb(prisma: PrismaService, redis?: RedisService) {
   await prisma.$executeRawUnsafe(
-    'TRUNCATE "Event", "OutboxMessage", "FunnelVersion", "Funnel", "Membership", "Workspace", "Session", "MagicLinkToken", "User" CASCADE',
+    'TRUNCATE "Subscription", "Customer", "Checkout", "WebhookInbox", "IdempotencyKey", "FakeProviderSession", "FakeProviderSubscription", "Event", "OutboxMessage", "FunnelVersion", "Funnel", "Membership", "Workspace", "Session", "MagicLinkToken", "User" CASCADE',
   );
   await redis?.flushdb();
 }

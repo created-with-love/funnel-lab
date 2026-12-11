@@ -1,7 +1,7 @@
 import { Inject, Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import { Queue, type JobsOptions } from 'bullmq';
 import { ENV, type Env } from '../config/env';
-import { JOBS, MAX_ATTEMPTS, QUEUES, type JobName, type JobPayload, type QueueName } from './jobs';
+import { attemptsFor, JOBS, MAX_ATTEMPTS, QUEUES, type JobName, type JobPayload, type QueueName } from './jobs';
 
 export const DEFAULT_JOB_OPTIONS: JobsOptions = {
   attempts: MAX_ATTEMPTS,
@@ -42,14 +42,14 @@ export class QueueService implements OnModuleDestroy {
 
   async add<N extends JobName>(name: N, payload: JobPayload<N>, opts: JobsOptions = {}) {
     const def = JOBS[name];
-    return this.queues[def.queue].add(name, def.payload.parse(payload), opts);
+    return this.queues[def.queue].add(name, def.payload.parse(payload), { attempts: attemptsFor(name), ...opts });
   }
 
   /** Adds a job built from an outbox row. The row id is the job id, so adding it twice is a no-op. */
   async addRaw(queue: string, name: string, payload: unknown, jobId: string) {
     const q = this.queues[queue as QueueName];
     if (!q) throw new Error(`Unknown queue "${queue}"`);
-    return q.add(name, payload, { jobId });
+    return q.add(name, payload, { jobId, attempts: attemptsFor(name) });
   }
 
   /**

@@ -46,12 +46,17 @@ export function onConsentChange(listener: () => void) {
   return () => listeners.delete(listener);
 }
 
+/** The visitor id if it exists (consent was given), without creating one. */
+export function existingVisitorId(): string | undefined {
+  return document.cookie.match(/(?:^|; )fl_vid=([0-9a-f-]{36})/)?.[1];
+}
+
 /**
  * Random id in a first-party cookie, created only after consent. A cookie rather than localStorage so the
  * server can read it later (A/B assignment in week 4). It identifies a browser, not a person.
  */
 function visitorId(): string {
-  const existing = document.cookie.match(/(?:^|; )fl_vid=([0-9a-f-]{36})/)?.[1];
+  const existing = existingVisitorId();
   if (existing) return existing;
   const id = crypto.randomUUID();
   const secure = location.protocol === 'https:' ? '; Secure' : '';

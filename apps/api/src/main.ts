@@ -9,7 +9,7 @@ import { WorkerModule } from './worker/worker.module';
 
 async function main() {
   const env = loadEnv();
-  const app = configureApp(await NestFactory.create(AppModule.forRoot(env)));
+  const app = configureApp(await NestFactory.create(AppModule.forRoot(env), { rawBody: true }));
   await app.listen(env.PORT);
   Logger.log(`API on http://localhost:${env.PORT}`, 'Bootstrap');
 

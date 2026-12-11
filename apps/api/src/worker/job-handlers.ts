@@ -5,8 +5,15 @@ import type { JobName, JobPayload } from '../queue/jobs';
 import { OutboxRelay } from './outbox.relay';
 import { funnelTag } from '@funnel-lab/contracts';
 import { WebRevalidator } from './web-revalidator';
+import { FakeProviderService } from '../payments/fake/fake-provider.service';
+import { WebhookProcessor } from '../payments/webhook-processor';
 
-type Handlers = { [N in JobName]: (payload: JobPayload<N>) => Promise<unknown> };
+/** Which attempt this is, and whether it is the last one (a failure now sends the job to the dead-letter set). */
+export interface JobContext {
+  attempt: number;
+  final: boolean;
+}
+type Handlers = { [N in JobName]: (payload: JobPayload<N>, ctx: JobContext) => Promise<unknown> };
 
 /**
  * What each job does. Every handler must be idempotent: a job can run more than once
@@ -19,6 +26,8 @@ export class JobHandlers {
     private readonly email: EmailSender,
     private readonly relay: OutboxRelay,
     private readonly web: WebRevalidator,
+    private readonly webhooks: WebhookProcessor,
+    private readonly fakeProvider: FakeProviderService,
   ) {}
 
   readonly handlers: Handlers = {
@@ -32,6 +41,9 @@ export class JobHandlers {
       await this.web.revalidate(funnelTag(p.workspace, p.slug));
     },
     'email.magic-link': (p) => this.email.sendMagicLink(p.to, p.link),
+    'webhook.process': (p, ctx) => this.webhooks.process(p.inboxId, ctx),
+    'webhook.sweep': () => this.webhooks.sweep(),
+    'fake-provider.deliver': (p) => this.fakeProvider.deliver(p.event),
     'outbox.cleanup': () => this.relay.cleanup(),
   };
 }

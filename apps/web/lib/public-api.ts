@@ -53,6 +53,8 @@ export function stepProps(funnel: PublicFunnel, stepId: string) {
         return s?.type === 'info' && s.image ? [s.image] : [];
       }),
     },
+    // The paywall uses the email the visitor gave earlier (it stays in their tab until checkout).
+    emailStepId: config.steps.find((s) => s.type === 'email')?.id,
     // The paywall repeats the visitor's answers back: labels of every choice step.
     answerLabels:
       step.type === 'paywall'

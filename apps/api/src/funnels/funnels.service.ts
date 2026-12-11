@@ -114,10 +114,10 @@ export class FunnelsService {
   async stats(workspaceId: string, id: string, days: number): Promise<FunnelStats> {
     const funnel = await this.find(workspaceId, id);
     const version = funnel.publishedVersion;
-    if (version === null) return { days, version: null, visitors: 0, steps: [], checkoutStarts: 0 };
+    if (version === null) return { days, version: null, visitors: 0, steps: [], checkoutStarts: 0, purchases: 0 };
 
     const since = new Date(Date.now() - days * 24 * 3600_000);
-    const [rows, totals, published] = await Promise.all([
+    const [rows, totals, published, purchases] = await Promise.all([
       this.prisma.$queryRaw<{ stepId: string | null; name: string; visitors: number }[]>`
         SELECT "stepId", name, COUNT(DISTINCT "visitorId")::int AS visitors
         FROM "Event"
@@ -128,6 +128,8 @@ export class FunnelsService {
         FROM "Event"
         WHERE "funnelId" = ${id}::uuid AND "occurredAt" >= ${since}`,
       this.prisma.funnelVersion.findUniqueOrThrow({ where: { funnelId_version: { funnelId: id, version } } }),
+      // Confirmed by the provider's webhook, not by the browser reaching the thank-you page.
+      this.prisma.checkout.count({ where: { funnelId: id, status: 'completed', createdAt: { gte: since } } }),
     ]);
     const count = (stepId: string | null, name: string) => rows.find((r) => r.stepId === stepId && r.name === name)?.visitors ?? 0;
     // All versions count (a publish must not reset the numbers, and visitors finish on the version they started);
@@ -135,7 +137,7 @@ export class FunnelsService {
     const config = FunnelConfig.parse(published.config);
     const steps = config.steps.map((s) => ({ stepId: s.id, views: count(s.id, 'step_view'), completes: count(s.id, 'step_complete') }));
     const paywall = config.steps.find((s) => s.type === 'paywall');
-    return { days, version, visitors: totals[0]?.visitors ?? 0, steps, checkoutStarts: paywall ? count(paywall.id, 'checkout_start') : 0 };
+    return { days, version, visitors: totals[0]?.visitors ?? 0, steps, checkoutStarts: paywall ? count(paywall.id, 'checkout_start') : 0, purchases };
   }
 
   private async find(workspaceId: string, id: string) {

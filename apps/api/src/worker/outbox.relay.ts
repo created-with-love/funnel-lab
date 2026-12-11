@@ -121,6 +121,10 @@ export class OutboxRelay implements OnApplicationBootstrap, OnApplicationShutdow
       this.prisma.outboxMessage.deleteMany({ where: { dispatchedAt: { lt: new Date(now - KEEP_DISPATCHED_DAYS * 24 * 3600 * 1000) } } }),
       this.prisma.session.deleteMany({ where: { expiresAt: { lt: new Date(now) } } }),
       this.prisma.magicLinkToken.deleteMany({ where: { expiresAt: { lt: new Date(now - 24 * 3600 * 1000) } } }),
+      // Idempotency keys promise the same answer for 24 hours; after that a retry is a new request.
+      this.prisma.idempotencyKey.deleteMany({ where: { createdAt: { lt: new Date(now - 24 * 3600 * 1000) } } }),
+      // Handled webhooks hold customer emails; 30 days is enough to investigate. Dead ones stay until a human acts.
+      this.prisma.webhookInbox.deleteMany({ where: { status: { in: ['processed', 'ignored'] }, processedAt: { lt: new Date(now - 30 * 24 * 3600 * 1000) } } }),
     ]);
     return results.reduce((sum, r) => sum + r.count, 0);
   }

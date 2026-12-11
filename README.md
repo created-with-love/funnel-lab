@@ -31,6 +31,17 @@ A full-stack portfolio project: **Next.js 16 · NestJS 12 · PostgreSQL · Redis
   first-party `/e`, are validated one by one, and are deduplicated by event id. The editor shows unique visitors per step.
 - **CSP and performance budgets**: a strict CSP (no third-party scripts, `connect-src 'self'`, no framing), and Lighthouse
   budgets in CI: Performance ≥ 95, LCP ≤ 2.5 s, CLS 0, JS ≤ 150 KB on a throttled phone.
+- **Payments** behind a `PaymentProvider` interface, with a FakeProvider that behaves like Paddle: a hosted test checkout,
+  signed webhooks delivered asynchronously with retries, and a chaos mode (every webhook twice, random order).
+  - **Checkout** takes `Idempotency-Key`: a double click or retry returns the same checkout. Plan and price come from the
+    published version, never from the browser.
+  - **Webhook inbox:** verify the signature, store each event once and queue its processing in one transaction, answer 200
+    fast. The worker applies it with row locks.
+  - **Subscription state machine** (trialing → active ⇄ past_due → canceled):
+    - stale events are ignored;
+    - an impossible transition is checked against the provider;
+    - failures are retried, then marked dead, and an operator can replay them.
+  - **Access** is granted only after the provider confirms. The editor shows paid conversions.
 - **Operability**: `/readyz` reports `degraded` (not down) without Redis; `/v1/ops/queues` (operators only, bearer token)
   shows queue depth, dead jobs, outbox lag and dead outbox rows.
 
@@ -54,6 +65,9 @@ Each part of the stack was added to solve a specific problem. The table shows wh
 | **ISR + version in the URL** | Visitors from ads need a fast page, and a publish must not change a funnel under someone's feet | Funnel pages are served from Next's cache, not rendered per visitor; old versions' steps are immutable and cache forever | Publish → outbox job → `revalidateTag`: one path, retried like any job | A visitor mid-funnel keeps their version; if the API is down, cached pages still load |
 | **Batched, idempotent events** (`sendBeacon` → `/e`) | Analytics must not slow the funnel or double count | One request per interaction batch; inserts skip duplicates instead of locking | One event schema in `contracts`, checked against the published version | Beacons survive tab close; retries cannot create duplicates; bad events are dropped one by one, not the whole batch |
 | **Consent before tracking** | Privacy law and user trust | — | One small module owns consent, the visitor cookie and the event queue | No cookie and no request until "Allow"; "No" drops what was queued |
+| **Idempotency-Key** on checkout | Double clicks and network retries must never create two payments | The key is claimed in Postgres before the provider is called, so it holds across instances | One `IdempotencyService.run(scope, key, body, work)` for any unsafe operation | Repeat → same answer; same key with another body → 422; a failed attempt releases the key |
+| **Webhook inbox** + state machine (ADR-003) | Providers deliver at least once, out of order, and retry when we are slow | The endpoint only verifies, stores and queues; processing scales with workers | Each step is small and tested on its own: signature, inbox insert, snapshot apply, transition table | Nothing is lost (stored before processing); duplicates hit a unique key; "newer state wins" converges regardless of order; dead rows get a runbook and replay |
+| **PaymentProvider interface** (ADR-004) | No payment sandbox from Ukraine yet, and the provider must stay replaceable | — | Paddle is one adapter away; FakeProvider gives a working demo and realistic tests | Chaos mode proves the flow survives duplicates and reordering end to end |
 | **RFC 9457 errors** | One error format for every client | — | The frontend has one error handler; field issues come with paths | No stack traces or SQL leak to clients |
 
 ## Architecture
@@ -91,10 +105,11 @@ docs/               architecture, spec and architecture decision records
 
 ## Quality
 
-- **77 tests**: unit tests for the funnel graph rules and request contracts; API integration tests against a **real Postgres and Redis**
+- **103 tests**: unit tests for the funnel graph rules and request contracts; API integration tests against a **real Postgres and Redis**
   (single-use magic links, CSRF, forged cookies, workspace isolation, roles, optimistic locking, concurrent publishing,
   cache hit/miss/invalidation, fail-open and fail-fast, self-healing of corrupted cache entries, outbox atomicity, event validation (per event, no emails in props) and deduplication, version pinning (including a version requested before it was published), step stats, Next.js revalidation,
-  deduplication and poison rows, the worker running a job, rate limits).
+  deduplication and poison rows, the worker running a job, rate limits, and payments: idempotent checkout, signed webhooks, duplicates,
+  reordering, impossible transitions, dead webhooks and replay, the subscription state machine).
 - **Playwright end-to-end tests** run the real stack (Next.js → NestJS + worker → Postgres + Redis) through a browser:
   sign-in and single-use links, sign-out, create → validate → save → publish, visitors seeing only published versions
   (and the new version right after publishing), conflicts between two tabs, the read-only demo, workspace isolation,
@@ -102,6 +117,9 @@ docs/               architecture, spec and architecture decision records
   The visitor side: the demo funnel from ad to paywall (branching, multi-choice limit, email, plan choice) with the admin's
   numbers moving by exactly one visitor; declining analytics sends nothing; events queued before consent are sent after
   "Allow"; a visitor keeps their version while a new one is published; friendly 404s and CSP headers.
+  Payments with webhooks in chaos mode: pay → "You're in!" with the trial date and the admin's paid count +1; a declined
+  card returns to the same plan with a message; a double click opens one checkout; opening the thank-you URL without
+  paying grants nothing.
 - **Performance budgets** (`pnpm perf`): Lighthouse on a production build checks three funnel pages, and a test proves
   the next steps are prefetched (a click makes no network request).
 - Errors leave the API as RFC 9457 `application/problem+json`.
@@ -139,5 +157,5 @@ pnpm build
 | ✅ 1 | Monorepo, contracts, auth, workspaces, funnel editor, publishing, CI |
 | ✅ 1½ | Redis cache, BullMQ + transactional outbox, worker process, rate limits in Redis, security headers |
 | ✅ 2 | Public funnel renderer (ISR + prefetch of the next steps), version pinning, event ingestion, consent, CSP, Lighthouse budgets, step stats |
-| 3 | Payments sandbox, webhook inbox with retries and idempotency, subscription state machine |
+| ✅ 3 | Payments (FakeProvider, Paddle adapter when a sandbox is available), idempotent checkout, webhook inbox with retries, subscription state machine, runbook |
 | 4 | A/B tests, rollups, dashboard with z-test and SRM check, OpenTelemetry, k6, demo deploy |

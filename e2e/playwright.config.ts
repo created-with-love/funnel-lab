@@ -38,6 +38,8 @@ export default defineConfig({
         EMBEDDED_WORKER: 'true',
         OUTBOX_POLL_MS: '200',
         REVALIDATE_SECRET,
+        // Payment webhooks arrive twice and out of order, like on a provider's bad day: the flow must still work.
+        FAKE_PROVIDER_CHAOS: 'true',
       },
     },
     {

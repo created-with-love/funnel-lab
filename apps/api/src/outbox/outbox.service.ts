@@ -13,6 +13,6 @@ export const MAX_OUTBOX_ATTEMPTS = 10;
 export class OutboxService {
   async add<N extends JobName>(tx: Prisma.TransactionClient, name: N, payload: JobPayload<N>) {
     const def = JOBS[name];
-    await tx.outboxMessage.create({ data: { queue: def.queue, name, payload: def.payload.parse(payload) } });
+    await tx.outboxMessage.create({ data: { queue: def.queue, name, payload: def.payload.parse(payload) as Prisma.InputJsonValue } });
   }
 }

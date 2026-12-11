@@ -1,5 +1,5 @@
-// Week 1: identity, workspaces, funnels and immutable published versions.
-// Events, experiments, payments and the webhook inbox arrive in later migrations (see docs/SPEC.md §6).
+// Identity, workspaces, funnels and immutable versions (week 1), outbox (1½), events (2), payments (3).
+// Experiments and rollups arrive in later migrations (see docs/SPEC.md §6).
 
 generator client {
   provider     = "prisma-client"
@@ -129,6 +129,145 @@ model Event {
   occurredAt DateTime
   receivedAt DateTime @default(now())
 
-  /// Stats per funnel version and time range.
+  /// Stats per funnel and time range (all versions).
   @@index([funnelId, occurredAt])
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Payments (week 3, ADR-003 and ADR-004). Our side of the story: what the visitor asked for (Checkout), what the
+// provider told us (WebhookInbox), and the state we derived from it (Customer, Subscription).
+
+enum CheckoutStatus {
+  open
+  completed
+}
+
+enum SubscriptionStatus {
+  trialing
+  active
+  past_due
+  canceled
+}
+
+enum InboxStatus {
+  received  // stored, waiting for the worker
+  processed // applied to a subscription
+  ignored   // valid but not applied: stale (older than what we have), invalid transition, unknown type
+  dead      // failed every attempt or can never be parsed: needs a human (replay via /v1/ops/webhooks/:id/replay)
+}
+
+/// One attempt to buy a plan from a funnel's paywall. The id doubles as an unguessable handle for the thank-you page.
+model Checkout {
+  id           String         @id @db.Uuid
+  funnelId     String         @db.Uuid
+  version      Int
+  planId       String
+  email        String
+  visitorId    String?        @db.Uuid
+  provider     String
+  /// The provider's checkout session id.
+  providerRef  String
+  url          String
+  status       CheckoutStatus @default(open)
+  createdAt    DateTime       @default(now())
+  completedAt  DateTime?
+  subscription Subscription?
+
+  @@unique([provider, providerRef])
+  @@index([funnelId, createdAt])
+}
+
+model Customer {
+  id            String         @id @default(uuid()) @db.Uuid
+  provider      String
+  providerRef   String
+  email         String
+  createdAt     DateTime       @default(now())
+  subscriptions Subscription[]
+
+  @@unique([provider, providerRef])
+}
+
+/// Derived from webhooks only: the provider is the source of truth, this is our copy of it.
+model Subscription {
+  id                String             @id @default(uuid()) @db.Uuid
+  provider          String
+  providerRef       String
+  customerId        String             @db.Uuid
+  customer          Customer           @relation(fields: [customerId], references: [id])
+  checkoutId        String?            @unique @db.Uuid
+  checkout          Checkout?          @relation(fields: [checkoutId], references: [id])
+  planId            String
+  status            SubscriptionStatus
+  currentPeriodEnd  DateTime
+  /// When the provider produced the state we hold. Events older than this are stale and ignored (out-of-order delivery).
+  providerUpdatedAt DateTime
+  createdAt         DateTime           @default(now())
+  updatedAt         DateTime           @updatedAt
+
+  @@unique([provider, providerRef])
+}
+
+/// Inbox pattern: every webhook is stored before it is processed, exactly once per provider event id.
+model WebhookInbox {
+  id          String      @id @db.Uuid
+  provider    String
+  eventId     String
+  type        String
+  payload     Json
+  status      InboxStatus @default(received)
+  attempts    Int         @default(0)
+  /// Why it failed (received/dead) or why it was ignored.
+  note        String?
+  receivedAt  DateTime    @default(now())
+  processedAt DateTime?
+
+  @@unique([provider, eventId])
+  @@index([status, receivedAt])
+}
+
+/// Idempotency-Key → stored response, for 24 hours. `response` is null while the first request is still running.
+model IdempotencyKey {
+  scope       String
+  key         String
+  requestHash String
+  response    Json?
+  createdAt   DateTime @default(now())
+
+  @@id([scope, key])
+  @@index([createdAt])
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// FakeProvider's own storage (ADR-004). It stands in for an external payment provider's database: our code only
+// reaches it through the PaymentProvider interface and signed webhooks, never through these tables.
+
+model FakeProviderSession {
+  id          String   @id
+  email       String
+  planId      String
+  planTitle   String
+  amountCents Int
+  currency    String
+  interval    String
+  trialDays   Int
+  successUrl  String
+  cancelUrl   String
+  metadata    Json
+  /// open | paid | declined
+  status      String   @default("open")
+  createdAt   DateTime @default(now())
+}
+
+model FakeProviderSubscription {
+  id               String   @id
+  customerId       String
+  email            String
+  sessionId        String   @unique
+  planId           String
+  interval         String
+  status           String
+  currentPeriodEnd DateTime
+  metadata         Json
+  updatedAt        DateTime
 }

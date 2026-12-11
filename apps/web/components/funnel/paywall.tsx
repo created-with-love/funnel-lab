@@ -1,0 +1,147 @@
+'use client';
+
+import type { CheckoutCreated, Plan } from '@funnel-lab/contracts';
+import { useEffect, useState } from 'react';
+import { existingVisitorId, readAnswers, track, type Answers } from '@/lib/funnel-client';
+import type { StepProps } from '@/lib/public-api';
+import styles from './funnel.module.css';
+
+type PaywallStep = Extract<StepProps['step'], { type: 'paywall' }>;
+type Props = Pick<StepProps, 'funnel' | 'answerLabels' | 'emailStepId'> & { step: PaywallStep };
+
+const price = (plan: Plan) =>
+  new Intl.NumberFormat('en-US', { style: 'currency', currency: plan.currency }).format(plan.priceCents / 100);
+
+/**
+ * One Idempotency-Key per purchase attempt, kept for the tab: a double click, a retry after a network error or a
+ * reload sends the same key, so the API returns the same checkout instead of creating a second one.
+ * Anything that changes the request body (plan, email, the visitor id appearing after consent) or coming back from a
+ * declined card is a new attempt with a new key: the API refuses a key reused with a different body (422).
+ */
+function attemptKey(funnel: { id: string; version: number }, plan: string, email: string, vid: string | undefined): string {
+  const storageKey = `fl:checkout:${funnel.id}:${funnel.version}`;
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(storageKey) ?? 'null') as { plan: string; email: string; vid?: string; key: string } | null;
+    if (saved && saved.plan === plan && saved.email === email && saved.vid === vid) return saved.key;
+    const key = crypto.randomUUID();
+    sessionStorage.setItem(storageKey, JSON.stringify({ plan, email, vid, key }));
+    return key;
+  } catch {
+    return crypto.randomUUID();
+  }
+}
+/** Ends the current attempt and returns the plan it was for, so the visitor does not have to pick it again. */
+const forgetAttempt = (funnel: { id: string; version: number }): string | undefined => {
+  const storageKey = `fl:checkout:${funnel.id}:${funnel.version}`;
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(storageKey) ?? 'null') as { plan: string } | null;
+    sessionStorage.removeItem(storageKey);
+    return saved?.plan;
+  } catch {
+    return undefined;
+  }
+};
+
+export function Paywall({ funnel, step, answerLabels, emailStepId }: Props) {
+  const [plan, setPlan] = useState(() => (step.plans.find((p) => p.highlighted) ?? step.plans[0])!.id);
+  const [answers, setAnswers] = useState<Answers | null>(null);
+  const [typedEmail, setTypedEmail] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState('');
+
+  useEffect(() => {
+    // Back from the provider's page via the browser's back button: the page comes from the back/forward cache with
+    // the button still in "Opening checkout…". Make it usable again.
+    const onShow = (e: PageTransitionEvent) => e.persisted && setBusy(false);
+    addEventListener('pageshow', onShow);
+    return () => removeEventListener('pageshow', onShow);
+  }, []);
+
+  useEffect(() => {
+    const saved = readAnswers(funnel);
+    setAnswers(saved);
+    const earlier = emailStepId ? saved[emailStepId]?.[0] : undefined;
+    if (earlier) setTypedEmail(earlier);
+    if (new URLSearchParams(location.search).get('payment') === 'declined') {
+      const previous = forgetAttempt(funnel);
+      if (previous && step.plans.some((p) => p.id === previous)) setPlan(previous);
+      setMessage('Your card was declined. Nothing was charged — try another card.');
+    }
+  }, [funnel, step.plans, emailStepId]);
+
+  async function startCheckout() {
+    const email = typedEmail.trim();
+    setBusy(true);
+    setMessage('');
+    track(funnel, 'checkout_start', step.id, { plan });
+    const vid = existingVisitorId();
+    const key = attemptKey(funnel, plan, email, vid);
+    const send = () =>
+      fetch('/api/public/checkout', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
+        body: JSON.stringify({ funnelId: funnel.id, version: funnel.version, planId: plan, email, ...(vid ? { visitorId: vid } : {}) }),
+      });
+    try {
+      let res = await send();
+      // 409: the first click is still being processed; its answer will be the same, so ask again shortly.
+      for (let i = 0; res.status === 409 && i < 5; i++) {
+        await new Promise((r) => setTimeout(r, 500));
+        res = await send();
+      }
+      if (res.status === 422) forgetAttempt(funnel); // a fresh key next time, whatever went wrong with this one
+      if (!res.ok) throw new Error(res.status === 429 ? 'Too many attempts. Please wait a minute.' : 'Could not start the checkout. Please try again.');
+      const { url } = (await res.json()) as CheckoutCreated;
+      location.assign(url); // the provider's page; it sends the visitor back to /thanks or here
+    } catch (err) {
+      setMessage(err instanceof TypeError ? 'No connection. Please try again.' : (err as Error).message);
+      setBusy(false);
+    }
+  }
+
+  return (
+    <form
+      className={styles.stack}
+      onSubmit={(e) => {
+        e.preventDefault();
+        void startCheckout();
+      }}
+    >
+      {step.copy['headline'] && <p className={styles.body}>{step.copy['headline']}</p>}
+      {/* Fixed height: the answers appear after hydration without moving anything below (CLS = 0). */}
+      <p className={styles.summary} aria-live="polite">
+        {answers &&
+          Object.entries(answerLabels)
+            .flatMap(([stepId, labels]) => (answers[stepId] ?? []).map((id) => labels[id]).filter(Boolean))
+            .join(' · ')}
+      </p>
+      <fieldset className={styles.plans}>
+        <legend className={styles.hint}>Choose your plan</legend>
+        {step.plans.map((p) => (
+          <label key={p.id} className={styles.plan} data-checked={plan === p.id || undefined}>
+            <input type="radio" name="plan" value={p.id} checked={plan === p.id} onChange={() => setPlan(p.id)} />
+            <span className={styles.planTitle}>
+              {p.title}
+              {p.highlighted && <span className={styles.badge}>Most popular</span>}
+            </span>
+            <span className={styles.planPrice}>
+              {price(p)} / {p.interval}
+              {p.trialDays > 0 && <small> · {p.trialDays}-day free trial</small>}
+            </span>
+          </label>
+        ))}
+      </fieldset>
+      {/* Always rendered (no layout shift after hydration), pre-filled with the email from the email step. */}
+      <label className={styles.field}>
+        Email for your receipt
+        <input type="email" required autoComplete="email" inputMode="email" value={typedEmail} onChange={(e) => setTypedEmail(e.target.value)} />
+      </label>
+      <button className={styles.cta} disabled={busy}>
+        {busy ? 'Opening checkout…' : (step.copy['cta'] ?? 'Continue')}
+      </button>
+      <p className={styles.hint} role="status">
+        {message}
+      </p>
+    </form>
+  );
+}

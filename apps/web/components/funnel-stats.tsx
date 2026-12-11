@@ -31,7 +31,13 @@ export function FunnelStatsCard({ ws, id, live }: { ws: string; id: string; live
           </tbody>
         </table>
       )}
-      {data && data.visitors > 0 && <p className="muted small">{data.checkoutStarts} started checkout · counted only for visitors who allowed analytics</p>}
+      {data && data.visitors > 0 && (
+        <p className="muted small">
+          {data.checkoutStarts} started checkout · <strong>{data.purchases} subscribed</strong> (confirmed by the payment provider,
+          free trials included) · visitor
+          numbers count only those who allowed analytics
+        </p>
+      )}
     </div>
   );
 }

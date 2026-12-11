@@ -1,0 +1,14 @@
+/* Deliberately different from the funnel: this page belongs to the "provider", not to the merchant. */
+.page { max-width: 440px; margin: 0 auto; padding: 24px 20px 48px; display: grid; gap: 16px; font-family: ui-sans-serif, system-ui, sans-serif; }
+.sandbox { margin: 0; padding: 8px 12px; border-radius: 8px; background: #fff4d6; color: #6b4e00; font-size: 0.85rem; text-align: center; }
+.card { display: grid; gap: 10px; padding: 20px; border: 1px solid #e3e4ea; border-radius: 12px; background: #fff; }
+.card h1 { margin: 0; font-size: 1.25rem; }
+.price { margin: 0; font-size: 1.8rem; font-weight: 700; }
+.price span { font-size: 1rem; font-weight: 400; color: #555b6e; }
+.muted { margin: 0; color: #555b6e; font-size: 0.95rem; }
+.pay, .decline { min-height: 52px; border-radius: 10px; font: inherit; font-weight: 600; cursor: pointer; }
+.pay { border: 0; background: #1a7f4b; color: #fff; }
+.decline { border: 1px solid #c9cad3; background: #fff; color: #333; }
+.pay:disabled, .decline:disabled { opacity: 0.6; cursor: wait; }
+.error { margin: 0; color: #b42318; }
+.back { color: #555b6e; }

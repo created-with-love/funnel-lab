@@ -3,3 +3,4 @@ export * from './funnel';
 export * from './api';
 export * from './templates';
 export * from './events';
+export * from './payments';

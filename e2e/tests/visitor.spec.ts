@@ -13,6 +13,7 @@ async function demoStats(request: APIRequestContext) {
   return (await (await request.get(`/api/workspaces/demo/funnels/${id}/stats`)).json()) as {
     visitors: number;
     checkoutStarts: number;
+    purchases: number;
     steps: { stepId: string; views: number; completes: number }[];
   };
 }
@@ -62,15 +63,26 @@ test.describe('public funnel', () => {
     await expect(page.getByRole('radio', { name: /1 month/ })).toBeChecked();
     await page.getByRole('radio', { name: /12 months/ }).check();
     await page.getByRole('button', { name: 'Start my plan' }).click();
-    await expect(page.getByRole('status').filter({ hasText: 'Nothing was charged' })).toBeVisible();
 
-    // Events arrive in batches; the admin's numbers move by exactly one visitor.
+    // The provider's checkout page, then back to the funnel once the webhook confirmed the payment.
+    await expect(page.getByRole('heading', { name: '12 months' })).toBeVisible();
+    await expect(page.getByText('Receipt to visitor@example.com')).toBeVisible();
+    await page.getByRole('button', { name: /Pay with test card/ }).click();
+    await expect(page).toHaveURL(/\/demo\/fitness-quiz\/thanks\?checkout=/);
+    await expect(page.getByRole('heading', { name: "You're in!" })).toBeVisible();
+    await expect(page.getByText(/Your free trial is active until/)).toBeVisible();
+
+    // Events arrive in batches; the admin's numbers move by exactly one visitor and one purchase.
     await expect
       .poll(async () => {
         const after = await demoStats(admin.request);
-        return { visitors: after.visitors - before.visitors, checkout: after.checkoutStarts - before.checkoutStarts };
+        return {
+          visitors: after.visitors - before.visitors,
+          checkout: after.checkoutStarts - before.checkoutStarts,
+          paid: after.purchases - before.purchases,
+        };
       })
-      .toEqual({ visitors: 1, checkout: 1 });
+      .toEqual({ visitors: 1, checkout: 1, paid: 1 });
     const after = await demoStats(admin.request);
     const views = (s: typeof after, id: string) => s.steps.find((x) => x.stepId === id)!.views;
     expect(views(after, 'weight-info') - views(before, 'weight-info')).toBe(1);

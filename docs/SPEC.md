@@ -123,7 +123,7 @@ pnpm workspaces + Turborepo (кеш збірок і тестів у CI).
 | Кеш | Redis, cache-aside | Опубліковані воронки: вказівник на версію + незмінний конфіг версії; fail-open (ADR-002) |
 | Черга | BullMQ на Redis + transactional outbox у Postgres | Повтори з backoff, dead-letter, окремі черги; outbox гарантує, що задача не загубиться (ADR-002) |
 | Ліміти запитів | `@nestjs/throttler` зі сховищем у Redis | Спільні лічильники для всіх інстансів API, ліміт на email для magic link (ADR-009) |
-| Платежі | Paddle Billing sandbox через інтерфейс `PaymentProvider` + `FakeProvider` для тестів | Доступність для України; провайдер замінний (див. ADR-004) |
+| Платежі | Інтерфейс `PaymentProvider`; зараз `FakeProvider` (сторінка оплати, підписані вебхуки, режим хаосу), Paddle Billing — адаптером, коли буде пісочниця | Доступність для України; провайдер замінний (ADR-004) |
 | Auth | Сесії в Postgres, httpOnly cookie, magic link або Google OAuth | Без JWT у localStorage; простий відгук сесії |
 | Спостережуваність | OpenTelemetry (traces + metrics), pino, Sentry | Наскрізні трейси web → api → worker |
 | Тести | Vitest, реальний Postgres (service container у CI, локальний чи Docker на машині), Playwright, k6, Lighthouse CI | Піраміда тестів з реальною БД |
@@ -311,7 +311,8 @@ export const FunnelConfig = z.object({
 | `POST /public/events` | Пакет подій (до 50), відповідь `202` |
 | `POST /public/checkout` | Створити checkout-сесію в провайдера (`Idempotency-Key` обовʼязковий) |
 | `POST /webhooks/:provider` | Прийом вебхуків |
-| `GET /me/subscription` | Стан підписки й доступ (entitlements) |
+| `GET /public/checkouts/:id` | Стан покупки, підписки й доступ (entitlements); id checkout — випадковий ключ сторінки «Thanks» |
+| `GET /ops/webhooks`, `POST /ops/webhooks/:id/replay` | Runbook для мертвих вебхуків (ops-токен) |
 | `GET /healthz`, `GET /readyz` | Перевірки для деплою |
 
 Помилки — формат RFC 9457 (`application/problem+json`). Пагінація — курсорна.
@@ -360,7 +361,7 @@ sequenceDiagram
 
 - **Ідемпотентність:** унікальний `(provider, eventId)` в inbox + `Idempotency-Key` для створення checkout (зберігаємо ключ → відповідь на 24 год).
 - **Порядок подій не гарантований:** оновлюємо підписку лише якщо `event.occurredAt > providerUpdatedAt`; для критичних переходів воркер дотягує актуальний стан з API провайдера.
-- **Повтори:** експоненційна затримка з джитером, 8 спроб, далі `dead` + алерт. Runbook: як переглянути і повторно обробити (`POST /admin/webhooks/:id/replay`).
+- **Повтори:** експоненційна затримка з джитером, 15 спроб (≈ 35–60 хв), далі `dead` + алерт; sweeper для загублених задач. Runbook: як переглянути і повторно обробити (`GET /v1/ops/webhooks?status=dead`, `POST /v1/ops/webhooks/:id/replay`, ops-токен) — docs/architecture.md, розділ 10.
 - **Машина станів підписки:** `trialing → active → past_due → canceled`, недопустимі переходи логуються і не застосовуються. Unit-тести на таблицю переходів.
 - **Безпека:** перевірка підпису, обмеження розміру тіла, вебхук-ендпоінт без сесій і CSRF, окремий rate limit.
 
@@ -381,7 +382,7 @@ sequenceDiagram
 |---|---|
 | Продуктивність | Бюджети з 9.1; `GET /public/funnels` p95 < 50 мс з кешем; `POST /public/events` p95 < 100 мс при 200 RPS (k6) |
 | Надійність | Вебхук відповідає < 100 мс; жодна подія оплати не губиться (inbox); graceful shutdown воркера |
-| Безпека | Див. ADR-009: ліміти в Redis (глобальний на IP, окремі на вхід і на email), CSRF через `Origin`, deny-by-default сесії, 404 для чужих воркспейсів, helmet, ліміт тіла 256 KB, zod на кожен вхід; CSP на публічних сторінках (без nonce, щоб не вимикати ISR — ADR-010); далі — підпис вебхуків, `pnpm audit` у CI |
+| Безпека | Див. ADR-009: ліміти в Redis (глобальний на IP, окремі на вхід і на email), CSRF через `Origin`, deny-by-default сесії, 404 для чужих воркспейсів, helmet, ліміт тіла 256 KB, zod на кожен вхід; CSP на публічних сторінках (без nonce, щоб не вимикати ISR — ADR-010); підпис вебхуків (HMAC, допуск 5 хв) і окремий ліміт — ADR-003; далі — `pnpm audit` у CI |
 | Приватність | Consent-банер; без згоди — жодних аналітичних подій; email зберігається лише після кроку email |
 | Доступність | Кроки воронки працюють з клавіатури, ролі `radiogroup`/`checkbox`, фокус керується при переході, axe у Playwright |
 | i18n | Тексти воронки — у конфігу; інтерфейс адмінки англійською |
@@ -426,13 +427,14 @@ sequenceDiagram
 **ADR:**
 - ADR-001 Монорепо і спільні контракти на zod.
 - ADR-002 Redis для кешу й черг (BullMQ) + transactional outbox у Postgres.
-- ADR-003 Inbox pattern для вебхуків і ідемпотентність на рівні БД.
-- ADR-004 Абстракція `PaymentProvider`, Paddle sandbox + FakeProvider.
+- ADR-003 Inbox для вебхуків, Idempotency-Key для checkout, машина станів підписки.
+- ADR-004 Абстракція `PaymentProvider`; FakeProvider, поки немає пісочниці Paddle.
 - ADR-005 Детермінований розподіл, експозиція при показі, заборона зміни ваг.
 - ADR-006 Сирі події + rollup-таблиця; партиціювання подій.
 - ADR-007 Сесії в cookie замість JWT для адмінки.
 - ADR-008 Одна Next.js-аплікація для воронки й адмінки з окремими бюджетами бандла.
 - ADR-009 Базовий рівень безпеки й ліміти запитів у Redis.
+- ADR-010 Рендер публічної воронки, закріплення версій, події, CSP.
 
 **Runbooks:** «Вебхук у статусі dead», «Черга росте», «Відкат релізу».
 
@@ -443,7 +445,7 @@ sequenceDiagram
 | **1. Фундамент** | Монорепо, CI, docker-compose, Prisma-схема, auth, воркспейси, CRUD воронок, контракти | Адмінка: створити й зберегти воронку; CI зелений; preview-деплой працює |
 | **1½. Кеш, черга, безпека** ✅ | Redis, кеш опублікованих воронок, BullMQ + outbox, воркер, ліміти в Redis, helmet, `/readyz` з деградацією | Публікація одразу видна через API (за CDN — до хвилини); падіння Redis не ламає читання; 33 тести зелені |
 | **2. Воронка** ✅ | Публічний рендер (ISR + версія в URL), гілкування, предзавантаження, події через `/e`, consent, CSP, бюджети Lighthouse у CI, статистика кроків в адмінці | Пройти воронку на телефоні; Lighthouse ≥ 95; події в БД без дублів; 77 тестів + 25 e2e + 4 perf зелені |
-| **3. Гроші** | PaymentProvider, checkout, вебхуки з inbox і чергою, машина станів, entitlements | E2E «оплата → доступ» зелений; дублі й перемішані вебхуки не ламають стан |
+| **3. Гроші** ✅ | PaymentProvider + FakeProvider (сторінка оплати, підписані вебхуки, режим хаосу), checkout з Idempotency-Key, inbox + outbox, машина станів, entitlements, runbook і replay мертвих вебхуків | E2E «оплата → доступ» зелений у режимі хаосу; дублі й перемішані вебхуки не ламають стан; 103 тести + 28 e2e. Адаптер Paddle — коли буде доступ до пісочниці (ADR-004) |
 | **4. Експерименти й полірування** | A/B, rollup, дашборд, z-тест, SRM, OTel, k6, README, ADR, демо-воркспейс | Критерії з розділу 1 виконано; пост у LinkedIn |
 | **Далі** | AI-копірайт з evals, Sentry → PR пайплайн, партиціювання, мультимовність воронок | — |
 
