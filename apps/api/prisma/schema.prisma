@@ -115,3 +115,20 @@ model OutboxMessage {
 
   @@index([dispatchedAt, createdAt])
 }
+
+/// Raw analytics events from public funnels (ADR-006 later: monthly partitions + rollups).
+/// The id comes from the browser, so a re-sent batch is ignored (`ON CONFLICT DO NOTHING`).
+model Event {
+  id         String   @id @db.Uuid
+  visitorId  String   @db.Uuid
+  funnelId   String   @db.Uuid
+  version    Int
+  name       String
+  stepId     String?
+  props      Json?
+  occurredAt DateTime
+  receivedAt DateTime @default(now())
+
+  /// Stats per funnel version and time range.
+  @@index([funnelId, occurredAt])
+}

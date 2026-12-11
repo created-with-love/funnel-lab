@@ -66,5 +66,6 @@ it needs `Authorization: Bearer $OPS_TOKEN` and answers 404 when `OPS_TOKEN` is 
 
 - Fixed windows allow a burst of up to 2× the limit at a window boundary. Acceptable here; a sliding window
   or token bucket is a drop-in change of the Lua script.
-- Planned: CSP with nonces on the public funnel pages (week 2), webhook signature checks and a separate
+- Done in week 2: CSP on all pages, without nonces so funnel pages stay cacheable (see ADR-010).
+- Planned: webhook signature checks and a separate
   limit for webhooks (week 3), `pnpm audit` and dependency review in CI, session list and "sign out everywhere".

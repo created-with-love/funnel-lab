@@ -1,4 +1,5 @@
 import { execSync } from 'node:child_process';
+import { rmSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { Redis } from 'ioredis';
 import { Client } from 'pg';
@@ -12,10 +13,16 @@ export default async function globalSetup() {
 
   const pg = new Client({ connectionString: DATABASE_URL });
   await pg.connect();
-  await pg.query('TRUNCATE "OutboxMessage", "FunnelVersion", "Funnel", "Membership", "Workspace", "Session", "MagicLinkToken", "User" CASCADE');
+  await pg.query('TRUNCATE "Event", "OutboxMessage", "FunnelVersion", "Funnel", "Membership", "Workspace", "Session", "MagicLinkToken", "User" CASCADE');
   await pg.end();
 
   execSync('npx tsx prisma/seed.ts', { cwd: api, env, stdio: 'pipe' });
+
+  // Next.js keeps fetched data on disk between runs. The database was just recreated with new ids,
+  // so cached funnel pages from the previous run would point at funnels that no longer exist.
+  for (const dir of ['.next/cache/fetch-cache', '.next/dev/cache/fetch-cache']) {
+    rmSync(resolve(__dirname, '../apps/web', dir), { recursive: true, force: true });
+  }
 
   const redis = new Redis(REDIS_URL);
   await redis.flushdb();

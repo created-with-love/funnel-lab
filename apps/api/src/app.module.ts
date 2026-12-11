@@ -8,6 +8,7 @@ import { OriginGuard } from './common/origin.guard';
 import { ProblemFilter } from './common/problem.filter';
 import { ENV, type Env } from './config/env';
 import { EmailSender, LogEmailSender } from './email/email.sender';
+import { EventsModule } from './events/events.module';
 import { FunnelsModule } from './funnels/funnels.module';
 import { HealthController } from './health/health.controller';
 import { OpsController } from './health/ops.controller';
@@ -45,6 +46,7 @@ export class AppModule {
         }),
         AuthModule,
         FunnelsModule,
+        EventsModule,
         PublicFunnelsModule,
       ],
       controllers: [HealthController, OpsController, PublicFunnelsController],

@@ -5,6 +5,7 @@ import {
   fitnessQuizTemplate,
   type CreateFunnelRequest,
   type FunnelDetail,
+  type FunnelStats,
   type FunnelSummary,
   type PublishResult,
   type UpdateFunnelRequest,
@@ -102,8 +103,39 @@ export class FunnelsService {
       await this.outbox.add(tx, 'funnel.published', { funnelId: id, workspace: ws.slug, slug: funnel.slug, version });
       return { version, publishedAt: created.publishedAt.toISOString(), slug: funnel.slug };
     });
-    await this.publicFunnels.invalidate(ws.slug, result.slug);
+    await this.publicFunnels.invalidate(ws.slug, result.slug, id, result.version);
     return { version: result.version, publishedAt: result.publishedAt };
+  }
+
+  /**
+   * Unique visitors per step of the live version over the last `days`. Raw events, one indexed range scan;
+   * week 4 replaces this with rollup tables once the event table gets big (ADR-006).
+   */
+  async stats(workspaceId: string, id: string, days: number): Promise<FunnelStats> {
+    const funnel = await this.find(workspaceId, id);
+    const version = funnel.publishedVersion;
+    if (version === null) return { days, version: null, visitors: 0, steps: [], checkoutStarts: 0 };
+
+    const since = new Date(Date.now() - days * 24 * 3600_000);
+    const [rows, totals, published] = await Promise.all([
+      this.prisma.$queryRaw<{ stepId: string | null; name: string; visitors: number }[]>`
+        SELECT "stepId", name, COUNT(DISTINCT "visitorId")::int AS visitors
+        FROM "Event"
+        WHERE "funnelId" = ${id}::uuid AND "occurredAt" >= ${since}
+        GROUP BY "stepId", name`,
+      this.prisma.$queryRaw<{ visitors: number }[]>`
+        SELECT COUNT(DISTINCT "visitorId")::int AS visitors
+        FROM "Event"
+        WHERE "funnelId" = ${id}::uuid AND "occurredAt" >= ${since}`,
+      this.prisma.funnelVersion.findUniqueOrThrow({ where: { funnelId_version: { funnelId: id, version } } }),
+    ]);
+    const count = (stepId: string | null, name: string) => rows.find((r) => r.stepId === stepId && r.name === name)?.visitors ?? 0;
+    // All versions count (a publish must not reset the numbers, and visitors finish on the version they started);
+    // rows are the live version's steps in config order, so the admin reads the funnel top to bottom.
+    const config = FunnelConfig.parse(published.config);
+    const steps = config.steps.map((s) => ({ stepId: s.id, views: count(s.id, 'step_view'), completes: count(s.id, 'step_complete') }));
+    const paywall = config.steps.find((s) => s.type === 'paywall');
+    return { days, version, visitors: totals[0]?.visitors ?? 0, steps, checkoutStarts: paywall ? count(paywall.id, 'checkout_start') : 0 };
   }
 
   private async find(workspaceId: string, id: string) {

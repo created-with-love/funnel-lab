@@ -22,6 +22,8 @@ const Env = z
     EMBEDDED_WORKER: z.stringbool().default(false),
     /** How often the outbox relay looks for new rows. 0 disables the loop (tests call it by hand). */
     OUTBOX_POLL_MS: z.coerce.number().int().min(0).default(500),
+    /** Shared with the web app: lets the worker tell Next.js to re-render a funnel's pages after publish. */
+    REVALIDATE_SECRET: z.preprocess((v) => (v === '' ? undefined : v), z.string().min(24, 'Use at least 24 random characters').optional()),
     /** Bearer token for GET /v1/ops/queues. Unset or empty → the endpoint answers 404. */
     OPS_TOKEN: z.preprocess((v) => (v === '' ? undefined : v), z.string().min(24, 'Use at least 24 random characters').optional()),
   })

@@ -178,7 +178,7 @@ export type FunnelConfig = z.infer<typeof FunnelConfig>;
  * Next step for an answer. Conditional routes win over the default one;
  * for multi-choice the first matching option (in route order) wins.
  */
-export function nextStepId(config: FunnelDraft, fromId: string, answer: string[] = []): string | null {
+export function nextStepId(config: Pick<FunnelDraft, 'routes'>, fromId: string, answer: string[] = []): string | null {
   const routes = config.routes.filter((r) => r.from === fromId);
   const conditional = routes.find((r) => r.when && answer.includes(r.when.optionId));
   return (conditional ?? routes.find((r) => !r.when))?.to ?? null;

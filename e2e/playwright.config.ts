@@ -1,5 +1,5 @@
 import { defineConfig, devices } from '@playwright/test';
-import { API_PORT, DATABASE_URL, REDIS_URL, WEB_PORT, WEB_URL } from './env';
+import { API_PORT, DATABASE_URL, REDIS_URL, REVALIDATE_SECRET, WEB_PORT, WEB_URL } from './env';
 
 /**
  * Full stack, no mocks: Next.js → NestJS (with the embedded worker) → Postgres + Redis.
@@ -37,6 +37,7 @@ export default defineConfig({
         REDIS_URL,
         EMBEDDED_WORKER: 'true',
         OUTBOX_POLL_MS: '200',
+        REVALIDATE_SECRET,
       },
     },
     {
@@ -44,7 +45,7 @@ export default defineConfig({
       url: WEB_URL,
       reuseExistingServer: false,
       timeout: 120_000,
-      env: { API_URL: `http://localhost:${API_PORT}` },
+      env: { API_URL: `http://localhost:${API_PORT}`, REVALIDATE_SECRET },
     },
   ],
 });

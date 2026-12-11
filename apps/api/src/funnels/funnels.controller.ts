@@ -1,4 +1,4 @@
-import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Patch, Post, UseGuards } from '@nestjs/common';
+import { Body, Controller, DefaultValuePipe, Get, HttpCode, Param, ParseIntPipe, ParseUUIDPipe, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import { CreateFunnelRequest, PublishRequest, UpdateFunnelRequest } from '@funnel-lab/contracts';
 import { CurrentWorkspace, type WorkspaceContext } from '../common/http';
 import { ZodPipe } from '../common/zod.pipe';
@@ -23,6 +23,15 @@ export class FunnelsController {
   @Get(':id')
   get(@CurrentWorkspace() ws: WorkspaceContext, @Param('id', ParseUUIDPipe) id: string) {
     return this.funnels.get(ws.id, id);
+  }
+
+  @Get(':id/stats')
+  stats(
+    @CurrentWorkspace() ws: WorkspaceContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Query('days', new DefaultValuePipe(7), ParseIntPipe) days: number,
+  ) {
+    return this.funnels.stats(ws.id, id, Math.min(Math.max(days, 1), 90));
   }
 
   @Patch(':id')

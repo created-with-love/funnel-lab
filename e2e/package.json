@@ -4,7 +4,8 @@
   "private": true,
   "scripts": {
     "e2e": "playwright test",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "perf": "playwright test -c playwright.perf.config.ts"
   },
   "devDependencies": {
     "@playwright/test": "^1.65.2",
@@ -12,6 +13,7 @@
     "@types/pg": "^8.23.1",
     "dotenv": "^18.0.10",
     "ioredis": "^6.1.1",
+    "lighthouse": "^13.8.0",
     "pg": "^8.23.1",
     "typescript": "5.9.3"
   }

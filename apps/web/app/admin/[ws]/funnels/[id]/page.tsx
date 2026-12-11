@@ -7,6 +7,7 @@ import { useParams } from 'next/navigation';
 import { useMemo, useState } from 'react';
 import { AdminHeader } from '@/components/admin-header';
 import { FunnelOutline } from '@/components/funnel-outline';
+import { FunnelStatsCard } from '@/components/funnel-stats';
 import { api, ApiError } from '@/lib/api';
 import { keys, useFunnel, useWorkspace } from '@/lib/queries';
 
@@ -95,6 +96,9 @@ function Editor({ ws, funnel, canEdit, onReload }: { ws: string; funnel: FunnelD
           <Link href={`/admin/${ws}`} className="small">← Funnels</Link>
           <span className="muted small">/{funnel.slug} · revision {funnel.revision}</span>
           {funnel.publishedVersion ? <span className="badge badge-ok">v{funnel.publishedVersion} live</span> : <span className="badge">never published</span>}
+          {funnel.publishedVersion && (
+            <a className="small" href={`/${ws}/${funnel.slug}`} target="_blank" rel="noopener">Open live funnel ↗</a>
+          )}
           {funnel.publishedVersion && funnel.hasUnpublishedChanges && <span className="badge badge-warn">unpublished changes</span>}
         </div>
         <div className="row">
@@ -155,6 +159,7 @@ function Editor({ ws, funnel, canEdit, onReload }: { ws: string; funnel: FunnelD
             )}
             {result.kind === 'graph' && issues.length > 0 && <p className="muted small">Drafts with graph issues can be saved but not published.</p>}
           </div>
+          <FunnelStatsCard ws={ws} id={funnel.id} live={funnel.publishedVersion !== null} />
           {result.kind === 'graph' && (
             <div className="card stack">
               <h3>Outline</h3>

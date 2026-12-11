@@ -80,6 +80,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @funnel-lab/e2e exec playwright install --with-deps chromium
       - run: pnpm e2e
+      # Lighthouse budgets for the public funnel, on a production build (ADR-010).
+      - run: pnpm perf
       - uses: actions/upload-artifact@v4
         if: failure()
         with:

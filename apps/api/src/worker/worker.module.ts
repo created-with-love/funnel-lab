@@ -8,6 +8,7 @@ import { QueueModule } from '../queue/queue.module';
 import { RedisModule } from '../redis/redis.module';
 import { JobHandlers } from './job-handlers';
 import { OutboxRelay } from './outbox.relay';
+import { WebRevalidator } from './web-revalidator';
 import { WorkerHost } from './worker.host';
 
 /** The worker process: no HTTP, same modules and database as the API (one codebase, two entry points). */
@@ -24,6 +25,7 @@ export class WorkerModule {
         OutboxRelay,
         JobHandlers,
         WorkerHost,
+        WebRevalidator,
       ],
       exports: [ENV, OutboxRelay],
     };

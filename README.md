@@ -23,6 +23,14 @@ A full-stack portfolio project: **Next.js 16 · NestJS 12 · PostgreSQL · Redis
   **transactional outbox** in Postgres. Retries with jittered exponential backoff, dead-letter, graceful shutdown.
 - **Security baseline**: rate limits shared across instances (Redis, atomic Lua), a per-email limit on sign-in links,
   CSRF origin check, deny-by-default sessions, 404 for foreign workspaces, `helmet`, 256 KB body cap.
+- **Public funnel** (`/:ws/:slug`): rendered on the server and cached (ISR); the worker refreshes it right after a publish.
+  Steps live at `/:ws/:slug/v/:version/:step`, so a visitor finishes the version they started. Every step the current one
+  can lead to is prefetched while the visitor reads, so a click needs no network request. Branching, multi-choice limits,
+  email and a paywall that repeats the visitor's answers back.
+- **Events with consent**: nothing leaves the browser until the visitor allows it. Batches go out via `sendBeacon` to a
+  first-party `/e`, are validated one by one, and are deduplicated by event id. The editor shows unique visitors per step.
+- **CSP and performance budgets**: a strict CSP (no third-party scripts, `connect-src 'self'`, no framing), and Lighthouse
+  budgets in CI: Performance ≥ 95, LCP ≤ 2.5 s, CLS 0, JS ≤ 150 KB on a throttled phone.
 - **Operability**: `/readyz` reports `degraded` (not down) without Redis; `/v1/ops/queues` (operators only, bearer token)
   shows queue depth, dead jobs, outbox lag and dead outbox rows.
 
@@ -43,6 +51,9 @@ Each part of the stack was added to solve a specific problem. The table shows wh
 | **Rate limits in Redis** (atomic Lua) | Brute force, email bombing, scraping | Limits hold across all instances, unlike in-memory counters that allow N × limit | One `RateLimiter` serves the global guard and per-email limits | Fails open during a Redis outage; `429` comes with `Retry-After` |
 | **Layered auth** (deny-by-default sessions, `Origin` CSRF check, workspace guard) | Admin data is multi-tenant | Stateless guards, one indexed lookup per request | New routes are protected by default; `@Public()` is an explicit, reviewable opt-out | Foreign workspaces return 404 (no enumeration). IDOR and CSRF are covered by tests |
 | **Health endpoints with degradation** (`/healthz`, `/readyz`, `/v1/ops/queues`) | Deploys and load balancers need truthful signals | The load balancer only removes instances that are really broken | One place to look during an incident: queue depth, dead jobs, outbox lag | A shared Redis outage reports `degraded` instead of taking every instance out of rotation |
+| **ISR + version in the URL** | Visitors from ads need a fast page, and a publish must not change a funnel under someone's feet | Funnel pages are served from Next's cache, not rendered per visitor; old versions' steps are immutable and cache forever | Publish → outbox job → `revalidateTag`: one path, retried like any job | A visitor mid-funnel keeps their version; if the API is down, cached pages still load |
+| **Batched, idempotent events** (`sendBeacon` → `/e`) | Analytics must not slow the funnel or double count | One request per interaction batch; inserts skip duplicates instead of locking | One event schema in `contracts`, checked against the published version | Beacons survive tab close; retries cannot create duplicates; bad events are dropped one by one, not the whole batch |
+| **Consent before tracking** | Privacy law and user trust | — | One small module owns consent, the visitor cookie and the event queue | No cookie and no request until "Allow"; "No" drops what was queued |
 | **RFC 9457 errors** | One error format for every client | — | The frontend has one error handler; field issues come with paths | No stack traces or SQL leak to clients |
 
 ## Architecture
@@ -80,14 +91,19 @@ docs/               architecture, spec and architecture decision records
 
 ## Quality
 
-- **70 tests**: unit tests for the funnel graph rules and request contracts; API integration tests against a **real Postgres and Redis**
+- **77 tests**: unit tests for the funnel graph rules and request contracts; API integration tests against a **real Postgres and Redis**
   (single-use magic links, CSRF, forged cookies, workspace isolation, roles, optimistic locking, concurrent publishing,
-  cache hit/miss/invalidation, fail-open and fail-fast, self-healing of corrupted cache entries, outbox atomicity,
+  cache hit/miss/invalidation, fail-open and fail-fast, self-healing of corrupted cache entries, outbox atomicity, event validation (per event, no emails in props) and deduplication, version pinning (including a version requested before it was published), step stats, Next.js revalidation,
   deduplication and poison rows, the worker running a job, rate limits).
 - **Playwright end-to-end tests** run the real stack (Next.js → NestJS + worker → Postgres + Redis) through a browser:
   sign-in and single-use links, sign-out, create → validate → save → publish, visitors seeing only published versions
   (and the new version right after publishing), conflicts between two tabs, the read-only demo, workspace isolation,
   CSRF, per-email rate limits, security and cache headers, non-Latin funnel names and the editor on a phone.
+  The visitor side: the demo funnel from ad to paywall (branching, multi-choice limit, email, plan choice) with the admin's
+  numbers moving by exactly one visitor; declining analytics sends nothing; events queued before consent are sent after
+  "Allow"; a visitor keeps their version while a new one is published; friendly 404s and CSP headers.
+- **Performance budgets** (`pnpm perf`): Lighthouse on a production build checks three funnel pages, and a test proves
+  the next steps are prefetched (a click makes no network request).
 - Errors leave the API as RFC 9457 `application/problem+json`.
 - CI on every push: typecheck, unit + integration tests with Postgres and Redis service containers, build, then the
   Playwright suite (report uploaded on failure).
@@ -105,12 +121,13 @@ pnpm db:migrate && pnpm db:seed               # schema + read-only demo workspac
 pnpm dev                                      # web on :3000, API + embedded worker on :4000
 ```
 
-Open http://localhost:3000/admin/login. Without email delivery, the sign-in link is shown on the page in development.
+Open http://localhost:3000/demo/fitness-quiz for the public demo funnel, http://localhost:3000/admin/login for the admin. Without email delivery, the sign-in link is shown on the page in development.
 
 ```bash
 pnpm test        # unit + API integration tests (needs TEST_DATABASE_URL and TEST_REDIS_URL)
 pnpm e2e         # Playwright: starts API (:4100) and web (:3100) itself, uses the test database
                  # first time: pnpm --filter @funnel-lab/e2e exec playwright install chromium
+pnpm perf        # Lighthouse budgets for the public funnel (production build)
 pnpm typecheck
 pnpm build
 ```
@@ -121,6 +138,6 @@ pnpm build
 |---|---|
 | ✅ 1 | Monorepo, contracts, auth, workspaces, funnel editor, publishing, CI |
 | ✅ 1½ | Redis cache, BullMQ + transactional outbox, worker process, rate limits in Redis, security headers |
-| 2 | Public funnel renderer (SSR + prefetch of the next step), event ingestion, consent, Lighthouse budgets |
+| ✅ 2 | Public funnel renderer (ISR + prefetch of the next steps), version pinning, event ingestion, consent, CSP, Lighthouse budgets, step stats |
 | 3 | Payments sandbox, webhook inbox with retries and idempotency, subscription state machine |
 | 4 | A/B tests, rollups, dashboard with z-test and SRM check, OpenTelemetry, k6, demo deploy |

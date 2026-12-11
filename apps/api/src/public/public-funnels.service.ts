@@ -8,8 +8,9 @@ import { RedisService } from '../redis/redis.module';
 /**
  * Two kinds of cache keys (docs/architecture.md → "Кеш"):
  * - pointer  `pub:funnel:{ws}:{slug}` → which version is live. Mutable, so short TTL + invalidated on publish.
- * - version  `pub:funnel-version:{id}:{v}` → the config. Immutable, so it never needs invalidation,
- *   and visitors who started on an older version can keep getting it.
+ * - version  `pub:funnel-version:{id}:{v}` → the config. Immutable, and visitors who started on an older version
+ *   can keep getting it. The one exception is a cached "not found" for a version that has just been published
+ *   (a guessed URL or a prefetch racing the publish), so a publish drops the new version's key too.
  */
 const POINTER_TTL_S = 300;
 const MISSING_TTL_S = 30;
@@ -31,7 +32,15 @@ export class PublicFunnelsService {
     private readonly redis: RedisService,
   ) {}
 
-  async getPublished(ws: string, slug: string): Promise<{ funnel: PublicFunnel; cache: CacheResult<unknown>['status'] } | null> {
+  /**
+   * The live version, or a specific one. Pinned versions let a visitor who started on v3 finish on v3
+   * even if v4 is published meanwhile; they are immutable, so the web app caches those pages forever.
+   */
+  async getPublished(
+    ws: string,
+    slug: string,
+    pinned?: number,
+  ): Promise<{ funnel: PublicFunnel; cache: CacheResult<unknown>['status'] } | null> {
     const pointer = await this.cache.getOrLoad<Pointer>(
       pointerKey(ws, slug),
       (value) => (value ? POINTER_TTL_S : MISSING_TTL_S),
@@ -45,18 +54,10 @@ export class PublicFunnelsService {
       Pointer,
     );
     if (!pointer.value) return null;
-    const { funnelId, version } = pointer.value;
+    const { funnelId } = pointer.value;
+    const version = pinned ?? pointer.value.version;
 
-    const config = await this.cache.getOrLoad(
-      versionKey(funnelId, version),
-      // Only a real config is immutable. A miss here means an inconsistent pointer: keep it briefly, not for a day.
-      (value) => (value ? VERSION_TTL_S : MISSING_TTL_S),
-      async () => {
-        const row = await this.prisma.funnelVersion.findUnique({ where: { funnelId_version: { funnelId, version } } });
-        return row ? FunnelConfig.parse(row.config) : null;
-      },
-      CachedConfig,
-    );
+    const config = await this.versionConfig(funnelId, version);
     if (!config.value) return null;
 
     const statuses = [pointer.status, config.status];
@@ -64,13 +65,27 @@ export class PublicFunnelsService {
     return { funnel: { funnelId, workspace: ws, slug, version, config: config.value }, cache: status };
   }
 
+  /** A published version's config by funnel id (event ingestion checks step ids against it). */
+  versionConfig(funnelId: string, version: number) {
+    return this.cache.getOrLoad(
+      versionKey(funnelId, version),
+      // Only a real config is immutable. A miss here means an unknown version: keep it briefly, not for a day.
+      (value) => (value ? VERSION_TTL_S : MISSING_TTL_S),
+      async () => {
+        const row = await this.prisma.funnelVersion.findUnique({ where: { funnelId_version: { funnelId, version } } });
+        return row ? FunnelConfig.parse(row.config) : null;
+      },
+      CachedConfig,
+    );
+  }
+
   /** Best effort right after publish (fast path). */
-  invalidate(ws: string, slug: string) {
-    return this.cache.invalidate(pointerKey(ws, slug));
+  invalidate(ws: string, slug: string, funnelId: string, version: number) {
+    return this.cache.invalidate(pointerKey(ws, slug), versionKey(funnelId, version));
   }
 
   /** Worker path: throws on failure so BullMQ retries it. */
-  async invalidateOrThrow(ws: string, slug: string) {
-    await this.redis.del(pointerKey(ws, slug));
+  async invalidateOrThrow(ws: string, slug: string, funnelId: string, version: number) {
+    await this.redis.del(pointerKey(ws, slug), versionKey(funnelId, version));
   }
 }
