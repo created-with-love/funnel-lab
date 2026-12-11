@@ -1,4 +1,6 @@
 import 'dotenv/config';
+import { startTracing } from './tracing';
+startTracing('funnel-lab-api');
 import 'reflect-metadata';
 import { Logger } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';

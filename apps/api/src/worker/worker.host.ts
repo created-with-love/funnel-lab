@@ -3,6 +3,7 @@ import { UnrecoverableError, Worker, type Job } from 'bullmq';
 import { ENV, type Env } from '../config/env';
 import { JOBS, QUEUES, backoffDelay, type JobName, type QueueName } from '../queue/jobs';
 import { QueueService } from '../queue/queue.service';
+import { inJobSpan, TRACE_KEY } from '../common/trace';
 import { JobHandlers, type JobContext } from './job-handlers';
 
 /** How many jobs of each queue one process runs at the same time. */
@@ -86,6 +87,9 @@ export class WorkerHost implements OnApplicationBootstrap, OnApplicationShutdown
     }
     const handler = this.jobs.handlers[job.name as JobName] as (p: unknown, ctx: JobContext) => Promise<unknown>;
     const attempt = job.attemptsMade + 1;
-    return handler(payload.data, { attempt, final: attempt >= (job.opts.attempts ?? 1) });
+    const attributes = { 'messaging.system': 'bullmq', 'messaging.destination.name': job.queueName, 'messaging.message.id': job.id ?? '', attempt };
+    return inJobSpan(job.name, (job.data as Record<string, unknown>)[TRACE_KEY], attributes, () =>
+      handler(payload.data, { attempt, final: attempt >= (job.opts.attempts ?? 1) }),
+    );
   }
 }

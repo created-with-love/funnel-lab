@@ -2,6 +2,7 @@
 
 import type { FakeSessionView } from '@funnel-lab/contracts';
 import { useState } from 'react';
+import { newTraceparent } from '@/lib/trace';
 import styles from './fake-checkout.module.css';
 
 const money = (s: FakeSessionView) => new Intl.NumberFormat('en-US', { style: 'currency', currency: s.currency }).format(s.amountCents / 100);
@@ -16,7 +17,8 @@ export function FakeCheckout({ session }: { session: FakeSessionView }) {
     try {
       const res = await fetch(`/api/fake-provider/sessions/${session.id}/complete`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        // The payment's trace: complete → outbox → signed webhook → inbox → processed subscription.
+        headers: { 'Content-Type': 'application/json', traceparent: newTraceparent() },
         body: JSON.stringify({ outcome }),
       });
       if (!res.ok) throw new Error();

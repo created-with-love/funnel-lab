@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { JOBS, type JobName, type JobPayload } from '../queue/jobs';
 import type { Prisma } from '../generated/prisma/client';
+import { currentTraceparent } from '../common/trace';
 
 /** A row that failed this many times (with Redis up) is dead: it stays in the table for a human, the relay ignores it. */
 export const MAX_OUTBOX_ATTEMPTS = 10;
@@ -13,6 +14,7 @@ export const MAX_OUTBOX_ATTEMPTS = 10;
 export class OutboxService {
   async add<N extends JobName>(tx: Prisma.TransactionClient, name: N, payload: JobPayload<N>) {
     const def = JOBS[name];
-    await tx.outboxMessage.create({ data: { queue: def.queue, name, payload: def.payload.parse(payload) as Prisma.InputJsonValue } });
+    const data = { queue: def.queue, name, payload: def.payload.parse(payload) as Prisma.InputJsonValue, traceparent: currentTraceparent() ?? null };
+    await tx.outboxMessage.create({ data });
   }
 }

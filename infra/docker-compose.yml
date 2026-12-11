@@ -1,6 +1,7 @@
 # Local infrastructure. Start everything: docker compose -f infra/docker-compose.yml up -d
 # Postgres: postgresql://postgres:postgres@localhost:5433/funnel_lab
 # Redis:    redis://localhost:6380
+# Jaeger:   http://localhost:16686 (profile "tracing")
 services:
   postgres:
     image: postgres:17
@@ -21,6 +22,13 @@ services:
     ports: ['6380:6379']
     volumes:
       - redisdata:/data
+
+  # Traces (optional): docker compose -f infra/docker-compose.yml --profile tracing up -d jaeger
+  # UI: http://localhost:16686 · apps export when OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318
+  jaeger:
+    image: jaegertracing/jaeger:2.13.0
+    profiles: ['tracing']
+    ports: ['16686:16686', '4318:4318']
 
 volumes:
   pgdata:

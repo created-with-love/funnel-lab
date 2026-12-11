@@ -3,6 +3,7 @@
 import type { Assignment, CheckoutCreated, Plan } from '@funnel-lab/contracts';
 import { useEffect, useState } from 'react';
 import { existingVisitorId, getConsent, readAnswers, track, type Answers } from '@/lib/funnel-client';
+import { newTraceparent } from '@/lib/trace';
 import type { StepProps } from '@/lib/public-api';
 import styles from './funnel.module.css';
 
@@ -117,10 +118,11 @@ export function Paywall({ funnel, step, answerLabels, emailStepId }: Props) {
     track(funnel, 'checkout_start', step.id, { plan });
     const vid = existingVisitorId();
     const key = attemptKey(funnel, plan, email, vid);
+    const traceparent = newTraceparent(); // retries of this click stay in one trace
     const send = () =>
       fetch('/api/public/checkout', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
+        headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key, traceparent },
         body: JSON.stringify({ funnelId: funnel.id, version: funnel.version, planId: plan, email, ...(vid ? { visitorId: vid } : {}) }),
       });
     try {

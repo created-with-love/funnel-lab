@@ -9,7 +9,8 @@
     "db:migrate": "pnpm --filter @funnel-lab/api db:migrate",
     "db:seed": "pnpm --filter @funnel-lab/api db:seed",
     "e2e": "turbo run build --filter=@funnel-lab/api && pnpm --filter @funnel-lab/e2e e2e",
-    "perf": "turbo run build --filter=@funnel-lab/api && pnpm --filter @funnel-lab/e2e perf"
+    "perf": "turbo run build --filter=@funnel-lab/api && pnpm --filter @funnel-lab/e2e perf",
+    "load": "turbo run build --filter=@funnel-lab/api && bash e2e/load/run.sh"
   },
   "devDependencies": {
     "turbo": "^2.11.14",

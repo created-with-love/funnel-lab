@@ -9,3 +9,5 @@ allowBuilds:
   "@prisma/engines": true
   sharp: true
   msgpackr-extract: true
+  # Only a version-compatibility notice in its postinstall; not needed.
+  protobufjs: false

@@ -113,6 +113,8 @@ model OutboxMessage {
   dispatchedAt DateTime?
   attempts     Int       @default(0)
   lastError    String?
+  /// W3C traceparent of the request that wrote the row: the job continues that trace.
+  traceparent  String?
 
   @@index([dispatchedAt, createdAt])
 }

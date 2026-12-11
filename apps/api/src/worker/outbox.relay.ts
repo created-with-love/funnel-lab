@@ -65,8 +65,8 @@ export class OutboxRelay implements OnApplicationBootstrap, OnApplicationShutdow
   async dispatchBatch(limit = BATCH): Promise<number> {
     return this.prisma.$transaction(
       async (tx) => {
-        const rows = await tx.$queryRaw<{ id: string; queue: string; name: string; payload: unknown }[]>`
-          SELECT id, queue, name, payload FROM "OutboxMessage"
+        const rows = await tx.$queryRaw<{ id: string; queue: string; name: string; payload: unknown; traceparent: string | null }[]>`
+          SELECT id, queue, name, payload, traceparent FROM "OutboxMessage"
           WHERE "dispatchedAt" IS NULL AND attempts < ${MAX_OUTBOX_ATTEMPTS}
           ORDER BY "createdAt"
           LIMIT ${limit}
@@ -78,7 +78,7 @@ export class OutboxRelay implements OnApplicationBootstrap, OnApplicationShutdow
           try {
             // Checked up front: before the first connection, `add` waits for Redis instead of failing.
             if (knownQueue && !this.queues.isConnected(row.queue)) throw new Error('Redis is not connected');
-            await this.queues.addRaw(row.queue, row.name, row.payload, row.id);
+            await this.queues.addRaw(row.queue, row.name, row.payload, row.id, row.traceparent);
             sent.push(row.id);
           } catch (err) {
             const message = (err as Error).message.slice(0, 500);

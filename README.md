@@ -3,8 +3,8 @@
 Build subscription quiz funnels, take payments in a sandbox and run A/B tests with honest statistics.
 A full-stack portfolio project: **Next.js 16 · NestJS 12 · PostgreSQL · Redis · BullMQ · Prisma · zod**.
 
-> **Status: week 4 of 4, in progress.** Funnels, payments in a sandbox and A/B tests work end to end.
-> Next: OpenTelemetry traces, a k6 load test and a public demo deploy.
+> **Status: week 4 of 4, in progress.** Funnels, payments in a sandbox, A/B tests, end-to-end traces and a load test
+> are done. Next: a public demo deploy.
 >
 > 📐 **How it all works and why: [docs/architecture.md](docs/architecture.md)** · plan: [docs/SPEC.md](docs/SPEC.md)
 
@@ -48,6 +48,10 @@ A full-stack portfolio project: **Next.js 16 · NestJS 12 · PostgreSQL · Redis
   sample size still needed, so nobody calls a test early. The math lives in `packages/stats`, tested against statistical tables.
 - **Daily rollup** (ADR-006): a worker job recounts only the days that received events (watermark), because unique visitors
   do not add up; the editor shows a 14-day trend from it.
+- **One trace from the click to the processed webhook** (OpenTelemetry, ADR-008): the trace context rides along in the
+  outbox row and the queue job, so a payment shows as one tree across Next.js, the API, the worker and the webhook.
+
+  ![A payment as one trace in Jaeger](docs/img/trace-checkout-to-webhook.png)
 - **Operability**: `/readyz` reports `degraded` (not down) without Redis; `/v1/ops/queues` (operators only, bearer token)
   shows queue depth, dead jobs, outbox lag and dead outbox rows.
 
@@ -107,6 +111,7 @@ docs/               architecture, spec and architecture decision records
 - [ADR-005](docs/adr/005-experiments-assignment-and-exposure.md) — A/B: assignment is a hash, exposure on view is the unit,
   weights frozen, z-test + SRM + planned sample size;
 - [ADR-006](docs/adr/006-daily-rollup.md) — raw events plus a daily rollup that recounts touched days (unique visitors do not add up);
+- [ADR-008](docs/adr/008-opentelemetry-traces.md) — traces cross the outbox and the queue by storing `traceparent` with the data;
 - [ADR-009](docs/adr/009-security-baseline-and-rate-limits.md) — layered security: rate limits in Redis (fail open, per IP and per email),
   CSRF, authorisation without enumeration, input limits, headers.
 - [ADR-007](docs/adr/007-cookie-sessions-instead-of-jwt.md) — opaque sessions in `HttpOnly` cookies, only hashes in the database,
@@ -114,7 +119,7 @@ docs/               architecture, spec and architecture decision records
 
 ## Quality
 
-- **117 tests**: unit tests for the funnel graph rules, request contracts and the A/B statistics (checked against tables); API integration tests against a **real Postgres and Redis**
+- **120 tests**: unit tests for the funnel graph rules, request contracts and the A/B statistics (checked against tables); API integration tests against a **real Postgres and Redis**
   (single-use magic links, CSRF, forged cookies, workspace isolation, roles, optimistic locking, concurrent publishing,
   cache hit/miss/invalidation, fail-open and fail-fast, self-healing of corrupted cache entries, outbox atomicity, event validation (per event, no emails in props) and deduplication, version pinning (including a version requested before it was published), step stats, Next.js revalidation,
   deduplication and poison rows, the worker running a job, rate limits, and payments: idempotent checkout, signed webhooks, duplicates,
@@ -130,6 +135,10 @@ docs/               architecture, spec and architecture decision records
   Payments with webhooks in chaos mode: pay → "You're in!" with the trial date and the admin's paid count +1; a declined
   card returns to the same plan with a message; a double click opens one checkout; opening the thank-you URL without
   paying grants nothing. A/B: an owner starts a test, a visitor sees exactly their assigned variant and the admin counts them.
+- **Load test** (`pnpm load`, k6): one Node process on a laptop serves 2 200 req/s of mixed traffic (funnel reads, event
+  batches, signed webhooks processed by the embedded worker) at p95 < 7 ms with no errors, under one core. At 4 000 req/s
+  the process sits at its CPU ceiling (measured): reads stay fast (Redis), writes queue for database connections.
+  Numbers, method and next steps: docs/architecture.md §12.
 - **Performance budgets** (`pnpm perf`): Lighthouse on a production build checks three funnel pages, and a test proves
   the next steps are prefetched (a click makes no network request).
 - Errors leave the API as RFC 9457 `application/problem+json`.
@@ -168,4 +177,4 @@ pnpm build
 | ✅ 1½ | Redis cache, BullMQ + transactional outbox, worker process, rate limits in Redis, security headers |
 | ✅ 2 | Public funnel renderer (ISR + prefetch of the next steps), version pinning, event ingestion, consent, CSP, Lighthouse budgets, step stats |
 | ✅ 3 | Payments (FakeProvider, Paddle adapter when a sandbox is available), idempotent checkout, webhook inbox with retries, subscription state machine, runbook |
-| ◐ 4 | ✅ A/B tests, rollup, dashboard with z-test and SRM check · next: OpenTelemetry, k6, demo deploy |
+| ◐ 4 | ✅ A/B tests, rollup, dashboard with z-test and SRM check, OpenTelemetry, k6 · next: demo deploy |
