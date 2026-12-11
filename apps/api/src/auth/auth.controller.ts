@@ -6,6 +6,7 @@ import { ENV, type Env } from '../config/env';
 import { CurrentUser, Public, SESSION_COOKIE, type AppRequest, type AuthUser } from '../common/http';
 import { ZodPipe } from '../common/zod.pipe';
 import { AuthService } from './auth.service';
+import { isTokenShaped } from './tokens';
 
 @Controller()
 export class AuthController {
@@ -20,8 +21,10 @@ export class AuthController {
   @HttpCode(202)
   async requestLink(@Body(new ZodPipe(MagicLinkRequest)) body: MagicLinkRequest) {
     const { link } = await this.auth.requestMagicLink(body.email);
-    // Until email delivery exists, non-production environments hand the link back so the flow is testable.
-    return this.env.NODE_ENV === 'production' ? { sent: true } : { sent: true, devLink: link };
+    // Until email delivery exists, development and test hand the link back so the flow is testable.
+    // NODE_ENV has no default (config/env.ts), so this cannot switch on by accident in a deploy.
+    const exposeLink = this.env.NODE_ENV === 'development' || this.env.NODE_ENV === 'test';
+    return exposeLink && link ? { sent: true, devLink: link } : { sent: true };
   }
 
   @Public()
@@ -46,8 +49,8 @@ export class AuthController {
   @Post('auth/logout')
   @HttpCode(204)
   async logout(@Req() req: AppRequest, @Res({ passthrough: true }) res: Response) {
-    const token = req.cookies?.[SESSION_COOKIE] as string | undefined;
-    if (token) await this.auth.destroySession(token);
+    const token: unknown = req.cookies?.[SESSION_COOKIE];
+    if (isTokenShaped(token)) await this.auth.destroySession(token);
     res.clearCookie(SESSION_COOKIE, { path: '/' });
   }
 

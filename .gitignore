@@ -10,3 +10,7 @@ coverage
 apps/api/src/generated
 test-results
 playwright-report
+
+# Playwright
+e2e/test-results/
+e2e/playwright-report/

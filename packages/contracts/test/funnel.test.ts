@@ -16,6 +16,20 @@ describe('funnel graph validation', () => {
     expect(messages(c)).toContain('Duplicate step id "goal"');
   });
 
+  it('rejects duplicate option and plan ids, and a second route for the same answer', () => {
+    const c = clone();
+    const goal = c.steps[0]!;
+    if (goal.type === 'single') goal.options[1]!.id = 'lose-weight';
+    const paywall = c.steps.find((s) => s.type === 'paywall')!;
+    if (paywall.type === 'paywall') paywall.plans[1]!.id = 'weekly';
+    const shadowed = c.routes.find((r) => r.when)!;
+    c.routes.unshift({ ...shadowed, to: 'focus' });
+    const m = messages(c);
+    expect(m).toContain('Step "goal" has duplicate option id "lose-weight"');
+    expect(m).toContain('Step "paywall" has duplicate plan id "weekly"');
+    expect(m).toContain(`Two routes for option "${shadowed.when!.optionId}" of step "${shadowed.from}"`);
+  });
+
   it('rejects routes to unknown steps and unknown options', () => {
     const c = clone();
     c.routes.push({ from: 'time', to: 'nowhere' });

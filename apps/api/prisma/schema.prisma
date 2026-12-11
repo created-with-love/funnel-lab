@@ -31,7 +31,6 @@ model Session {
   user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   createdAt  DateTime @default(now())
   expiresAt  DateTime
-  lastSeenAt DateTime @default(now())
 
   @@index([userId])
   @@index([expiresAt])
@@ -45,7 +44,7 @@ model MagicLinkToken {
   usedAt    DateTime?
   createdAt DateTime  @default(now())
 
-  @@index([email, createdAt])
+  @@index([expiresAt])
 }
 
 model Workspace {
@@ -99,4 +98,20 @@ model FunnelVersion {
   funnel      Funnel   @relation(fields: [funnelId], references: [id], onDelete: Cascade)
 
   @@id([funnelId, version])
+}
+
+/// Transactional outbox (ADR-002). A job is written in the same transaction as the data it is about,
+/// so "publish committed but the follow-up job was lost" cannot happen. The relay in the worker
+/// moves rows to BullMQ and marks them dispatched; the row id becomes the BullMQ job id (deduplication).
+model OutboxMessage {
+  id           String    @id @default(uuid()) @db.Uuid
+  queue        String
+  name         String
+  payload      Json
+  createdAt    DateTime  @default(now())
+  dispatchedAt DateTime?
+  attempts     Int       @default(0)
+  lastError    String?
+
+  @@index([dispatchedAt, createdAt])
 }

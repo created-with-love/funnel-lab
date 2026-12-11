@@ -1,9 +1,11 @@
 packages:
   - apps/*
   - packages/*
+  - e2e
 allowBuilds:
   "@swc/core": true
   esbuild: true
   prisma: true
   "@prisma/engines": true
   sharp: true
+  msgpackr-extract: true

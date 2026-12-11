@@ -21,9 +21,15 @@ function Verify() {
       setError('The link is missing its token.');
       return;
     }
+    // Only our own admin pages: "/adminfoo" or "//evil.example" fall back to the default.
+    const target = next === '/admin' || next.startsWith('/admin/') ? next : '/admin';
     api('/auth/verify', { method: 'POST', body: { token } })
-      .then(() => router.replace(next.startsWith('/admin') ? next : '/admin'))
-      .catch((err) => setError(err instanceof ApiError ? err.message : 'Sign-in failed'));
+      .then(() => router.replace(target))
+      .catch((err) => {
+        // 422 (malformed token) and 401 (used or expired) mean the same thing to the person holding the link.
+        const badLink = err instanceof ApiError && (err.status === 401 || err.status === 422);
+        setError(badLink ? 'This sign-in link is invalid or expired.' : err instanceof ApiError ? err.message : 'Sign-in failed');
+      });
   }, [params, router]);
 
   return (

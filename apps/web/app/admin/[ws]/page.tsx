@@ -9,7 +9,16 @@ import { AdminHeader } from '@/components/admin-header';
 import { api, ApiError } from '@/lib/api';
 import { keys, useFunnels, useWorkspace } from '@/lib/queries';
 
-const slugify = (s: string) => s.toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48);
+/**
+ * URL slug from the name. Names in Cyrillic, CJK or only punctuation have no Latin letters left, and a
+ * one-letter name is too short: those get a random suffix instead of an error about a field the user never sees.
+ */
+function slugify(name: string) {
+  const base = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 48).replace(/^-+|-+$/g, '');
+  return base.length >= 2 ? base : `${base || 'funnel'}-${randomSuffix()}`;
+}
+
+const randomSuffix = () => Math.random().toString(36).slice(2, 8).padEnd(6, '0');
 
 export default function WorkspacePage() {
   const { ws } = useParams<{ ws: string }>();
@@ -31,7 +40,14 @@ export default function WorkspacePage() {
 
   function submit(e: FormEvent) {
     e.preventDefault();
-    const parsed = CreateFunnelRequest.safeParse({ name, slug: slugify(name) });
+    const trimmed = name.trim();
+    if (!trimmed) return setError('Enter a name for the funnel');
+    const existing = funnels.data ?? [];
+    if (existing.some((f) => f.name.toLowerCase() === trimmed.toLowerCase())) return setError('A funnel with this name already exists');
+    // Different names can share a slug ("Yoga!" and "Yoga?"): keep the name, make the URL unique.
+    let slug = slugify(trimmed);
+    if (existing.some((f) => f.slug === slug)) slug = `${slug.slice(0, 41).replace(/-+$/, '')}-${randomSuffix()}`;
+    const parsed = CreateFunnelRequest.safeParse({ name: trimmed, slug });
     if (!parsed.success) return setError(parsed.error.issues[0]?.message ?? 'Invalid name');
     setError(null);
     create.mutate(parsed.data);

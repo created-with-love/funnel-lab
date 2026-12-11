@@ -9,7 +9,7 @@ The admin needs sign-in. Common choices: a JWT kept by the client, or an opaque 
 
 ## Decision
 
-- Opaque 256-bit session token in an `HttpOnly; SameSite=Lax; Secure` cookie. Postgres stores only its SHA-256,
+- Opaque 256-bit session token in an `HttpOnly; SameSite=Lax` cookie (`Secure` in production; local dev runs on plain http). Postgres stores only its SHA-256,
   so a database leak does not leak usable sessions. Same for magic link tokens, which are also single use
   (claimed with a conditional `UPDATE … WHERE usedAt IS NULL`, so two parallel clicks cannot both succeed).
 - The browser talks only to the Next.js origin; `/api/*` is rewritten to the API. The cookie is first-party and there is no CORS.

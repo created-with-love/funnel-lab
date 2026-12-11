@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import { FunnelDraft } from './funnel';
+import { FunnelConfig, FunnelDraft } from './funnel';
+import { MAX_INT4, safeString } from './strings';
 
 export const Role = z.enum(['owner', 'viewer']);
 export type Role = z.infer<typeof Role>;
@@ -8,7 +9,10 @@ const slug = z
   .string()
   .min(2)
   .max(48)
-  .regex(/^[a-z0-9][a-z0-9-]*$/, 'Use lowercase letters, digits and dashes');
+  .regex(/^[a-z0-9]+(-[a-z0-9]+)*$/, 'Use lowercase letters and digits, separated by single dashes');
+
+/** Trimmed, so "  Quiz " and "Quiz" are the same name. */
+const funnelName = z.string().trim().pipe(safeString(80).min(1, 'Enter a name'));
 
 // ---- auth ----
 
@@ -37,17 +41,20 @@ export type Me = z.infer<typeof Me>;
 // ---- funnels ----
 
 export const CreateFunnelRequest = z.object({
-  name: z.string().min(1).max(80),
+  name: funnelName,
   slug,
 });
 export type CreateFunnelRequest = z.infer<typeof CreateFunnelRequest>;
 
-export const UpdateFunnelRequest = z.object({
-  name: z.string().min(1).max(80).optional(),
-  draft: FunnelDraft.optional(),
-  /** Optimistic locking: the revision the client edited. A stale one gets 409. */
-  revision: z.number().int().min(0),
-});
+export const UpdateFunnelRequest = z
+  .object({
+    name: funnelName.optional(),
+    draft: FunnelDraft.optional(),
+    /** Optimistic locking: the revision the client edited. A stale one gets 409. */
+    revision: z.number().int().min(0).max(MAX_INT4),
+  })
+  // A save with nothing in it would still bump the revision and flag "unpublished changes".
+  .refine((body) => body.name !== undefined || body.draft !== undefined, { message: 'Nothing to update: send name or draft' });
 export type UpdateFunnelRequest = z.infer<typeof UpdateFunnelRequest>;
 
 export const FunnelSummary = z.object({
@@ -64,6 +71,10 @@ export type FunnelSummary = z.infer<typeof FunnelSummary>;
 export const FunnelDetail = FunnelSummary.extend({ draft: FunnelDraft });
 export type FunnelDetail = z.infer<typeof FunnelDetail>;
 
+/** Publish what the author reviewed: a draft saved since then (e.g. in another tab) gets 409, not a silent go-live. */
+export const PublishRequest = z.object({ revision: z.number().int().min(0).max(MAX_INT4) });
+export type PublishRequest = z.infer<typeof PublishRequest>;
+
 export const PublishResult = z.object({ version: z.number().int(), publishedAt: z.iso.datetime() });
 export type PublishResult = z.infer<typeof PublishResult>;
 
@@ -77,3 +88,15 @@ export interface Problem {
   /** Field-level issues for validation errors. */
   issues?: { path: (string | number)[]; message: string }[];
 }
+
+// ---- public (no auth) ----
+
+/** What a visitor's browser gets: only the published, graph-validated config. Never the draft. */
+export const PublicFunnel = z.object({
+  funnelId: z.uuid(),
+  workspace: slug,
+  slug,
+  version: z.number().int().min(1),
+  config: FunnelConfig,
+});
+export type PublicFunnel = z.infer<typeof PublicFunnel>;

@@ -9,10 +9,13 @@ import {
   type PublishResult,
   type UpdateFunnelRequest,
 } from '@funnel-lab/contracts';
+import type { WorkspaceContext } from '../common/http';
+import { OutboxService } from '../outbox/outbox.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { PublicFunnelsService } from '../public/public-funnels.service';
 import type { Funnel } from '../generated/prisma/client';
 
-const toSummary = (f: Funnel): FunnelSummary => ({
+const toSummary = (f: Omit<Funnel, 'draft'>): FunnelSummary => ({
   id: f.id,
   name: f.name,
   slug: f.slug,
@@ -24,10 +27,15 @@ const toSummary = (f: Funnel): FunnelSummary => ({
 
 @Injectable()
 export class FunnelsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly outbox: OutboxService,
+    private readonly publicFunnels: PublicFunnelsService,
+  ) {}
 
   async list(workspaceId: string): Promise<FunnelSummary[]> {
-    const funnels = await this.prisma.funnel.findMany({ where: { workspaceId }, orderBy: { updatedAt: 'desc' } });
+    // Drafts can be 256 KB each and the list never shows them. Capped until the list gets cursor pagination.
+    const funnels = await this.prisma.funnel.findMany({ where: { workspaceId }, orderBy: { updatedAt: 'desc' }, omit: { draft: true }, take: 200 });
     return funnels.map(toSummary);
   }
 
@@ -63,13 +71,19 @@ export class FunnelsService {
     return this.get(workspaceId, id);
   }
 
-  /** Validates the graph and stores an immutable version. Visitors only ever see published versions. */
-  async publish(workspaceId: string, id: string): Promise<PublishResult> {
-    return this.prisma.$transaction(async (tx) => {
+  /**
+   * Validates the graph and stores an immutable version. Visitors only ever see published versions.
+   * The cache invalidation job is written to the outbox in the same transaction (ADR-002),
+   * then the pointer is also dropped right away so the author sees the new version on the next request.
+   */
+  async publish(ws: WorkspaceContext, id: string, revision: number): Promise<PublishResult> {
+    const workspaceId = ws.id;
+    const result = await this.prisma.$transaction(async (tx) => {
       // Row lock: two parallel publishes of the same funnel cannot pick the same version number.
       const rows = await tx.$queryRaw<Funnel[]>`SELECT * FROM "Funnel" WHERE id = ${id}::uuid AND "workspaceId" = ${workspaceId}::uuid FOR UPDATE`;
       const funnel = rows[0];
       if (!funnel) throw new NotFoundException('Funnel not found');
+      if (funnel.revision !== revision) throw new ConflictException('The draft changed since you loaded it. Reload to review it.');
 
       const parsed = FunnelConfig.safeParse(funnel.draft);
       if (!parsed.success) {
@@ -85,8 +99,11 @@ export class FunnelsService {
       const version = (funnel.publishedVersion ?? 0) + 1;
       const created = await tx.funnelVersion.create({ data: { funnelId: id, version, config: parsed.data } });
       await tx.funnel.update({ where: { id }, data: { publishedVersion: version, publishedRevision: funnel.revision } });
-      return { version, publishedAt: created.publishedAt.toISOString() };
+      await this.outbox.add(tx, 'funnel.published', { funnelId: id, workspace: ws.slug, slug: funnel.slug, version });
+      return { version, publishedAt: created.publishedAt.toISOString(), slug: funnel.slug };
     });
+    await this.publicFunnels.invalidate(ws.slug, result.slug);
+    return { version: result.version, publishedAt: result.publishedAt };
   }
 
   private async find(workspaceId: string, id: string) {

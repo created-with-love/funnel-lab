@@ -48,4 +48,8 @@ label { display: grid; gap: 4px; font-size: 0.875rem; font-weight: 500; }
 .badge-warn { background: #fff4e5; color: #9a5b00; }
 .badge-ok { background: #e7f6ef; color: var(--success); }
 .error { color: var(--danger); font-size: 0.875rem; }
+
+/* Editor: JSON on the left, checks and outline on the right; stacked on narrow screens. */
+.editor-grid { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 16px; align-items: start; }
+@media (max-width: 760px) { .editor-grid { grid-template-columns: minmax(0, 1fr); } }
 .notice { padding: 10px 12px; border-radius: 8px; background: #fff4e5; color: #6b4300; font-size: 0.875rem; }

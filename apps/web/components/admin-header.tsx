@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useQueryClient } from '@tanstack/react-query';
+import { useState } from 'react';
 import { api } from '@/lib/api';
 import { useWorkspace } from '@/lib/queries';
 
@@ -10,9 +11,17 @@ export function AdminHeader({ ws }: { ws: string }) {
   const router = useRouter();
   const queryClient = useQueryClient();
   const { data: me, workspace } = useWorkspace(ws);
+  const [error, setError] = useState<string | null>(null);
 
   async function logout() {
-    await api('/auth/logout', { method: 'POST' });
+    setError(null);
+    try {
+      await api('/auth/logout', { method: 'POST' });
+    } catch {
+      // The session is still valid on the server: say so instead of pretending the user is signed out.
+      setError('Could not sign out. Try again.');
+      return;
+    }
     queryClient.clear();
     router.replace('/admin/login');
   }
@@ -29,6 +38,7 @@ export function AdminHeader({ ws }: { ws: string }) {
         </div>
         <div className="row small">
           <span className="muted">{me?.email}</span>
+          {error && <span className="error" role="alert">{error}</span>}
           <button className="btn" onClick={logout}>Sign out</button>
         </div>
       </div>

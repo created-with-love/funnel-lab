@@ -11,7 +11,8 @@
     "test": "vitest run",
     "db:migrate": "prisma migrate dev",
     "db:deploy": "prisma migrate deploy",
-    "db:seed": "tsx prisma/seed.ts"
+    "db:seed": "tsx prisma/seed.ts",
+    "start:worker": "node dist/main.worker"
   },
   "dependencies": {
     "@funnel-lab/contracts": "workspace:*",
@@ -21,8 +22,11 @@
     "@nestjs/throttler": "^6.8.0",
     "@prisma/adapter-pg": "^7.10.1",
     "@prisma/client": "^7.10.1",
+    "bullmq": "^6.7.13",
     "cookie-parser": "^1.4.7",
     "dotenv": "^18.0.10",
+    "helmet": "^9.0.0",
+    "ioredis": "^6.1.1",
     "pg": "^8.23.1",
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.1",

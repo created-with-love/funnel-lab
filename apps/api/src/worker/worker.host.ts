@@ -1,0 +1,86 @@
+import { Inject, Injectable, Logger, OnApplicationBootstrap, OnApplicationShutdown } from '@nestjs/common';
+import { UnrecoverableError, Worker, type Job } from 'bullmq';
+import { ENV, type Env } from '../config/env';
+import { JOBS, QUEUES, backoffDelay, type JobName, type QueueName } from '../queue/jobs';
+import { QueueService } from '../queue/queue.service';
+import { JobHandlers } from './job-handlers';
+
+/** How many jobs of each queue one process runs at the same time. */
+const CONCURRENCY: Record<QueueName, number> = { funnels: 10, email: 5, maintenance: 1 };
+/** How long shutdown waits for running jobs. Closing also waits for Redis, which may never come back. */
+const SHUTDOWN_GRACE_MS = 10_000;
+
+/** Consumer side of BullMQ: one Worker per queue, graceful shutdown, failed jobs kept as the dead-letter queue. */
+@Injectable()
+export class WorkerHost implements OnApplicationBootstrap, OnApplicationShutdown {
+  private readonly logger = new Logger('Worker');
+  private workers: Worker[] = [];
+
+  constructor(
+    private readonly jobs: JobHandlers,
+    private readonly queues: QueueService,
+    @Inject(ENV) private readonly env: Env,
+  ) {}
+
+  async onApplicationBootstrap() {
+    // Workers block on Redis (BRPOPLPUSH-style), so BullMQ requires maxRetriesPerRequest: null here.
+    const connection = { url: this.env.REDIS_URL, maxRetriesPerRequest: null };
+    this.workers = QUEUES.map((queue) => {
+      const worker = new Worker(queue, (job) => this.process(job), {
+        connection,
+        concurrency: CONCURRENCY[queue],
+        settings: { backoffStrategy: (attemptsMade: number) => backoffDelay(attemptsMade) },
+      });
+      worker.on('failed', (job, err) => {
+        if (!job) return;
+        const dead = job.attemptsMade >= (job.opts.attempts ?? 1) || err instanceof UnrecoverableError;
+        const line = `${job.name} ${job.id} failed (attempt ${job.attemptsMade}): ${err.message}`;
+        if (dead) this.logger.error(`DEAD ${line}`);
+        else this.logger.warn(line);
+      });
+      // Connection errors repeat on every reconnect attempt while Redis is down: log one line per queue per 10 s.
+      let lastLog = 0;
+      worker.on('error', (err) => {
+        if (Date.now() - lastLog < 10_000) return;
+        lastLog = Date.now();
+        this.logger.error(`Worker ${queue}: ${err.message || (err as NodeJS.ErrnoException).code || err.name}`);
+      });
+      return worker;
+    });
+
+    // Repeatable job: upsert is idempotent, so every worker process can call it on start.
+    await this.queues
+      .get('maintenance')
+      .upsertJobScheduler('outbox-cleanup', { every: 3600_000 }, { name: 'outbox.cleanup', data: {} });
+    this.logger.log(`Consuming ${QUEUES.join(', ')}`);
+  }
+
+  /**
+   * Waits for running jobs to finish before the process exits (SIGTERM on deploy), but not forever:
+   * with Redis down `close()` hangs until it is back. A job cut off here is not lost: BullMQ sees it as
+   * stalled and another worker runs it again (handlers are idempotent).
+   */
+  async onApplicationShutdown() {
+    let timer: NodeJS.Timeout | undefined;
+    const timeout = new Promise<'timeout'>((resolve) => (timer = setTimeout(resolve, SHUTDOWN_GRACE_MS, 'timeout')));
+    const closed = Promise.all(this.workers.map((w) => w.close())).then(() => 'closed' as const);
+    if ((await Promise.race([closed, timeout])) === 'timeout') {
+      this.logger.warn(`Workers did not close within ${SHUTDOWN_GRACE_MS / 1000} s (Redis down?), exiting anyway`);
+    }
+    clearTimeout(timer);
+  }
+
+  private async process(job: Job) {
+    const def = JOBS[job.name as JobName];
+    // No retries for a job that can never succeed: it goes straight to the failed (dead-letter) set.
+    if (!def) throw new UnrecoverableError(`Unknown job "${job.name}"`);
+    const payload = def.payload.safeParse(job.data);
+    if (!payload.success) {
+      // One short line for the log: "path: message; path: message".
+      const issues = payload.error.issues.map((i) => `${i.path.join('.') || '(root)'}: ${i.message}`).join('; ');
+      throw new UnrecoverableError(`Invalid payload: ${issues}`);
+    }
+    const handler = this.jobs.handlers[job.name as JobName] as (p: unknown) => Promise<unknown>;
+    return handler(payload.data);
+  }
+}

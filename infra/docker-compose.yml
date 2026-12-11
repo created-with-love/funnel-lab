@@ -1,5 +1,6 @@
-# Local Postgres for those who prefer Docker over a system install.
-# Then use DATABASE_URL=postgresql://postgres:postgres@localhost:5433/funnel_lab
+# Local infrastructure. Start everything: docker compose -f infra/docker-compose.yml up -d
+# Postgres: postgresql://postgres:postgres@localhost:5433/funnel_lab
+# Redis:    redis://localhost:6380
 services:
   postgres:
     image: postgres:17
@@ -11,5 +12,16 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./init-test-db.sql:/docker-entrypoint-initdb.d/init-test-db.sql:ro
+
+  # Cache and BullMQ queues. noeviction: BullMQ must never lose job keys to memory pressure,
+  # so cache keys always carry a TTL instead of relying on eviction.
+  redis:
+    image: redis:8-alpine
+    command: ['redis-server', '--appendonly', 'yes', '--maxmemory-policy', 'noeviction']
+    ports: ['6380:6379']
+    volumes:
+      - redisdata:/data
+
 volumes:
   pgdata:
+  redisdata:

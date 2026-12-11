@@ -1,5 +1,10 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import type { ArgumentsHost } from '@nestjs/common';
+import { ThrottlerException } from '@nestjs/throttler';
 import { fitnessQuizTemplate } from '@funnel-lab/contracts';
+import { ProblemFilter } from '../src/common/problem.filter';
+import { loadEnv } from '../src/config/env';
+import { Prisma } from '../src/generated/prisma/client';
 import { createTestApp, ORIGIN, resetDb, signIn } from './app';
 
 let ctx: Awaited<ReturnType<typeof createTestApp>>;
@@ -11,7 +16,7 @@ afterAll(async () => {
   await ctx.app.close();
 });
 beforeEach(async () => {
-  await resetDb(ctx.prisma);
+  await resetDb(ctx.prisma, ctx.redis);
 });
 
 const post = (path: string, cookie?: string) => {
@@ -32,7 +37,7 @@ async function ownerWithFunnel() {
 describe('health', () => {
   it('reports liveness and readiness without auth', async () => {
     await get('/healthz').expect(200, { status: 'ok' });
-    await get('/readyz').expect(200, { status: 'ok' });
+    await get('/readyz').expect(200, { status: 'ok', checks: { database: 'ok', redis: 'ok' } });
   });
 });
 
@@ -43,6 +48,16 @@ describe('auth', () => {
     expect(me.body.email).toBe('ann@example.com');
     expect(me.body.workspaces).toHaveLength(1);
     expect(me.body.workspaces[0]).toMatchObject({ role: 'owner', readOnly: false });
+    // The slug ends up in public funnel URLs, so it must not leak the email.
+    expect(me.body.workspaces[0].slug).toMatch(/^ws-[0-9a-f]{10}$/);
+  });
+
+  it('handles two first sign-ins for the same new address at the same moment', async () => {
+    const links = await Promise.all([0, 1].map(() => post('/v1/auth/magic-link').send({ email: 'new@example.com' }).expect(202)));
+    const tokens = links.map((l) => new URL(l.body.devLink).searchParams.get('token'));
+    const results = await Promise.all(tokens.map((token) => post('/v1/auth/verify').send({ token })));
+    expect(results.map((r) => r.status)).toEqual([204, 204]);
+    expect(await ctx.prisma.workspace.count()).toBe(1);
   });
 
   it('accepts a magic link only once', async () => {
@@ -80,6 +95,44 @@ describe('auth', () => {
     const res = await post('/v1/auth/magic-link').send({ email: 'not-an-email' }).expect(422);
     expect(res.body.issues[0].path).toEqual(['email']);
   });
+
+  it('treats forged cookie values as no session (cookie-parser turns "j:..." into objects)', async () => {
+    for (const value of ['j:{"a":1}', 'j:["x"]', 'j:123', 'garbage']) {
+      const cookie = `fl_session=${encodeURIComponent(value)}`;
+      await get('/v1/me', cookie).expect(401);
+      await post('/v1/auth/logout', cookie).expect(204);
+    }
+  });
+
+  it('does not hand out sign-in links outside development and test', async () => {
+    const prod = await createTestApp({ NODE_ENV: 'production', TRUST_PROXY_HOPS: '1' });
+    try {
+      const res = await prod.http().post('/v1/auth/magic-link').set('Origin', ORIGIN).send({ email: 'ann@example.com' }).expect(202);
+      expect(res.body).toEqual({ sent: true });
+    } finally {
+      await prod.app.close();
+    }
+  });
+});
+
+describe('configuration', () => {
+  it('requires NODE_ENV explicitly, and TRUST_PROXY_HOPS in production', () => {
+    const base = { DATABASE_URL: 'postgresql://localhost/x', REDIS_URL: 'redis://localhost:6379', APP_URL: ORIGIN };
+    expect(() => loadEnv({ ...base, NODE_ENV: undefined })).toThrow(/NODE_ENV/);
+    expect(() => loadEnv({ ...base, NODE_ENV: 'production', TRUST_PROXY_HOPS: undefined })).toThrow(/TRUST_PROXY_HOPS/);
+    expect(loadEnv({ ...base, NODE_ENV: 'production', TRUST_PROXY_HOPS: '1' }).TRUST_PROXY_HOPS).toBe(1);
+    expect(loadEnv({ ...base, NODE_ENV: 'development', TRUST_PROXY_HOPS: undefined }).TRUST_PROXY_HOPS).toBe(0);
+  });
+});
+
+describe('http caching', () => {
+  it('marks authenticated responses as private and uncacheable', async () => {
+    const cookie = await signIn(ctx.http, 'ann@example.com');
+    for (const res of [await get('/v1/me', cookie).expect(200), await get('/v1/me').expect(401)]) {
+      expect(res.headers['cache-control']).toBe('no-store');
+      expect(res.headers['vary']).toContain('Cookie');
+    }
+  });
 });
 
 describe('funnels', () => {
@@ -110,18 +163,18 @@ describe('funnels', () => {
     const url = `/v1/workspaces/${ws}/funnels/${funnel.id}`;
     const broken = { ...fitnessQuizTemplate, routes: fitnessQuizTemplate.routes.filter((r) => r.from !== 'time') };
     await patch(url, cookie).send({ draft: broken, revision: 0 }).expect(200);
-    const res = await post(`${url}/publish`, cookie).expect(422);
+    const res = await post(`${url}/publish`, cookie).send({ revision: 1 }).expect(422);
     expect(res.body.issues.map((i: { message: string }) => i.message)).toContain('Step "time" has no default next step');
   });
 
   it('publishes immutable versions and refuses to publish an unchanged draft', async () => {
     const { cookie, ws, funnel } = await ownerWithFunnel();
     const url = `/v1/workspaces/${ws}/funnels/${funnel.id}`;
-    expect((await post(`${url}/publish`, cookie).expect(201)).body.version).toBe(1);
-    await post(`${url}/publish`, cookie).expect(409);
+    expect((await post(`${url}/publish`, cookie).send({ revision: 0 }).expect(201)).body.version).toBe(1);
+    await post(`${url}/publish`, cookie).send({ revision: 0 }).expect(409);
 
     await patch(url, cookie).send({ name: 'Renamed', revision: 0 }).expect(200);
-    expect((await post(`${url}/publish`, cookie).expect(201)).body.version).toBe(2);
+    expect((await post(`${url}/publish`, cookie).send({ revision: 1 }).expect(201)).body.version).toBe(2);
 
     const versions = await ctx.prisma.funnelVersion.findMany({ where: { funnelId: funnel.id }, orderBy: { version: 'asc' } });
     expect(versions.map((v) => v.version)).toEqual([1, 2]);
@@ -129,11 +182,38 @@ describe('funnels', () => {
     expect(detail.body).toMatchObject({ publishedVersion: 2, hasUnpublishedChanges: false });
   });
 
+  it('answers 422, not 500, for values Postgres cannot store', async () => {
+    const { cookie, ws, funnel } = await ownerWithFunnel();
+    const url = `/v1/workspaces/${ws}/funnels/${funnel.id}`;
+    await post(`/v1/workspaces/${ws}/funnels`, cookie).send({ name: 'a\u0000b', slug: 'nul-1' }).expect(422);
+    await patch(url, cookie).send({ name: 'x', revision: 2_147_483_648 }).expect(422);
+    await patch(url, cookie).send({ name: 'a\u0000b', revision: 0 }).expect(422);
+    const draft = structuredClone(fitnessQuizTemplate);
+    draft.steps[0]!.title = 'Goal \ud800';
+    await patch(url, cookie).send({ draft, revision: 0 }).expect(422);
+    await patch(url, cookie).send({ revision: 0 }).expect(422); // nothing to update
+  });
+
+  it('stores names trimmed', async () => {
+    const { cookie, ws } = await ownerWithFunnel();
+    const res = await post(`/v1/workspaces/${ws}/funnels`, cookie).send({ name: '  Spaced  ', slug: 'spaced' }).expect(201);
+    expect(res.body.name).toBe('Spaced');
+  });
+
   it('gives parallel publishes different version numbers', async () => {
     const { cookie, ws, funnel } = await ownerWithFunnel();
     const url = `/v1/workspaces/${ws}/funnels/${funnel.id}/publish`;
-    const results = await Promise.all([post(url, cookie), post(url, cookie)]);
+    const results = await Promise.all([post(url, cookie).send({ revision: 0 }), post(url, cookie).send({ revision: 0 })]);
     expect(results.map((r) => r.status).sort()).toEqual([201, 409]);
+  });
+
+  it('refuses to publish a draft the author has not seen', async () => {
+    const { cookie, ws, funnel } = await ownerWithFunnel();
+    const url = `/v1/workspaces/${ws}/funnels/${funnel.id}`;
+    await patch(url, cookie).send({ name: 'Saved in another tab', revision: 0 }).expect(200);
+    await post(`${url}/publish`, cookie).send({ revision: 0 }).expect(409);
+    await post(`${url}/publish`, cookie).expect(422); // revision is required
+    expect(await ctx.prisma.funnelVersion.count()).toBe(0);
   });
 });
 
@@ -162,6 +242,36 @@ describe('workspace isolation', () => {
 
     await ctx.prisma.workspace.update({ where: { id: workspace.id }, data: { readOnly: true } });
     const owner = await signIn(ctx.http, 'ann@example.com');
-    await post(`/v1/workspaces/${ws}/funnels/${funnel.id}/publish`, owner).expect(403);
+    await post(`/v1/workspaces/${ws}/funnels/${funnel.id}/publish`, owner).send({ revision: 0 }).expect(403);
+  });
+});
+
+describe('error format', () => {
+  const render = (error: unknown) => {
+    let sent: { status: number; body: unknown } = { status: 0, body: undefined };
+    const res = {
+      setHeader: () => res,
+      status: (status: number) => ((sent.status = status), res),
+      type: () => res,
+      json: (body: unknown) => ((sent.body = body), res),
+    };
+    const host = { switchToHttp: () => ({ getResponse: () => res }) } as unknown as ArgumentsHost;
+    new ProblemFilter().catch(error, host);
+    return sent;
+  };
+
+  it('maps Postgres data exceptions (out of range, NUL byte) to 422 instead of 500', () => {
+    const error = new Prisma.PrismaClientKnownRequestError('value out of range', {
+      code: 'P2020',
+      clientVersion: 'test',
+      meta: { driverAdapterError: { cause: { originalCode: '22003' } } },
+    });
+    expect(render(error)).toMatchObject({ status: 422, body: { title: 'Validation failed' } });
+  });
+
+  it('words throttler 429s like the others, without the class name', () => {
+    const { status, body } = render(new ThrottlerException());
+    expect(status).toBe(429);
+    expect(body).toMatchObject({ title: 'Too many requests', detail: 'Too many requests. Try again later.' });
   });
 });

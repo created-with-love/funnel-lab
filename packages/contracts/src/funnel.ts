@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { safeString } from './strings';
 
 /**
  * Funnel config: the single source of truth for what a funnel looks like.
@@ -17,15 +18,15 @@ const id = z
 
 export const Option = z.object({
   id,
-  label: z.string().min(1).max(80),
+  label: safeString(80).min(1),
 });
 export type Option = z.infer<typeof Option>;
 
 export const Plan = z.object({
   id,
-  title: z.string().min(1).max(60),
-  /** Price in minor units (cents) to avoid floating point money. */
-  priceCents: z.number().int().positive(),
+  title: safeString(60).min(1),
+  /** Price in minor units (cents) to avoid floating point money. Capped well below 2^53 and any real price. */
+  priceCents: z.number().int().positive().max(100_000_00),
   currency: z.enum(['USD', 'EUR']),
   interval: z.enum(['week', 'month', 'year']),
   trialDays: z.number().int().min(0).max(30).default(0),
@@ -33,28 +34,29 @@ export const Plan = z.object({
 });
 export type Plan = z.infer<typeof Plan>;
 
-const base = { id, title: z.string().min(1).max(120) };
+const base = { id, title: safeString(120).min(1) };
 
 export const SingleChoiceStep = z.object({ ...base, type: z.literal('single'), options: z.array(Option).min(2).max(8) });
 export const MultiChoiceStep = z.object({
   ...base,
   type: z.literal('multi'),
   options: z.array(Option).min(2).max(12),
-  max: z.number().int().min(1).optional(),
+  max: z.number().int().min(1).max(12).optional(),
 });
 export const InfoStep = z.object({
   ...base,
   type: z.literal('info'),
-  body: z.string().max(600),
-  image: z.url().optional(),
+  body: safeString(600),
+  /** https only: `javascript:` or `data:` URLs must never reach the funnel renderer. */
+  image: z.url({ protocol: /^https$/ }).max(2048).optional(),
 });
-export const EmailStep = z.object({ ...base, type: z.literal('email'), consentText: z.string().max(300).optional() });
+export const EmailStep = z.object({ ...base, type: z.literal('email'), consentText: safeString(300).optional() });
 export const PaywallStep = z.object({
   ...base,
   type: z.literal('paywall'),
   plans: z.array(Plan).min(1).max(4),
   /** Named copy blocks. A/B tests can swap them per variant without touching the graph. */
-  copy: z.record(z.string(), z.string().max(300)).default({}),
+  copy: z.record(id, safeString(300)).default({}),
 });
 
 export const Step = z.discriminatedUnion('type', [SingleChoiceStep, MultiChoiceStep, InfoStep, EmailStep, PaywallStep]);
@@ -102,10 +104,21 @@ export function validateFunnelGraph(config: FunnelDraft): GraphIssue[] {
   config.steps.forEach((step, i) => {
     if (byId.has(step.id)) issues.push({ path: ['steps', i, 'id'], message: `Duplicate step id "${step.id}"` });
     byId.set(step.id, step);
+    // Answers, analytics and checkout key on option and plan ids: two with one id cannot be told apart.
+    const ids = step.type === 'single' || step.type === 'multi' ? step.options.map((o) => o.id) : step.type === 'paywall' ? step.plans.map((p) => p.id) : [];
+    const dup = ids.find((id, j) => ids.indexOf(id) !== j);
+    if (dup) issues.push({ path: ['steps', i], message: `Step "${step.id}" has duplicate ${step.type === 'paywall' ? 'plan' : 'option'} id "${dup}"` });
   });
 
   const outgoing = new Map<string, Route[]>();
+  const conditional = new Set<string>();
   config.routes.forEach((route, i) => {
+    if (route.when) {
+      // The first matching route wins, so a second one for the same answer would silently never fire.
+      const key = `${route.from}:${route.when.optionId}`;
+      if (conditional.has(key)) issues.push({ path: ['routes', i], message: `Two routes for option "${route.when.optionId}" of step "${route.from}"` });
+      conditional.add(key);
+    }
     const from = byId.get(route.from);
     if (!from) issues.push({ path: ['routes', i, 'from'], message: `Unknown step "${route.from}"` });
     if (!byId.has(route.to)) issues.push({ path: ['routes', i, 'to'], message: `Unknown step "${route.to}"` });

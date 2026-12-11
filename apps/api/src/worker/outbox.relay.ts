@@ -1,0 +1,127 @@
+import { Inject, Injectable, Logger, OnApplicationBootstrap, OnApplicationShutdown } from '@nestjs/common';
+import { ENV, type Env } from '../config/env';
+import { MAX_OUTBOX_ATTEMPTS } from '../outbox/outbox.service';
+import { PrismaService } from '../prisma/prisma.service';
+import { QUEUES } from '../queue/jobs';
+import { QueueService } from '../queue/queue.service';
+
+const BATCH = 100;
+const KEEP_DISPATCHED_DAYS = 7;
+
+/**
+ * Moves outbox rows into BullMQ (ADR-002).
+ *
+ * - `FOR UPDATE SKIP LOCKED`: several worker processes can run the relay; each row goes to one of them.
+ * - At least once: if the process dies after `queue.add` but before the row is marked, the next run adds it
+ *   again — with the same job id, which BullMQ ignores. Handlers are idempotent anyway.
+ * - If Redis is down, the batch stops at the first failure and the rows wait in Postgres. Nothing is lost,
+ *   and the outage does not count as an attempt.
+ * - If Redis is up but one row cannot be added (e.g. a queue name this version does not know), that row is
+ *   skipped so it never blocks the rows behind it, and after MAX_OUTBOX_ATTEMPTS it is parked as dead.
+ */
+@Injectable()
+export class OutboxRelay implements OnApplicationBootstrap, OnApplicationShutdown {
+  private readonly logger = new Logger('OutboxRelay');
+  private stopped = false;
+  private lastOutageLog = 0;
+  private loop?: Promise<void>;
+  private wake?: () => void;
+
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly queues: QueueService,
+    @Inject(ENV) private readonly env: Env,
+  ) {}
+
+  onApplicationBootstrap() {
+    if (this.env.OUTBOX_POLL_MS > 0) this.loop = this.run();
+  }
+
+  async onApplicationShutdown() {
+    this.stopped = true;
+    this.wake?.();
+    await this.loop;
+  }
+
+  private async run() {
+    while (!this.stopped) {
+      let moved = 0;
+      try {
+        moved = await this.dispatchBatch();
+      } catch (err) {
+        this.logger.error(`Relay batch failed: ${(err as Error).message}`);
+      }
+      // A full batch means there is probably more waiting: go again without sleeping.
+      if (moved < BATCH && !this.stopped) {
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, this.env.OUTBOX_POLL_MS);
+          this.wake = () => (clearTimeout(timer), resolve());
+        });
+      }
+    }
+  }
+
+  /** Returns how many rows were dispatched. Public so tests can drive it step by step. */
+  async dispatchBatch(limit = BATCH): Promise<number> {
+    return this.prisma.$transaction(
+      async (tx) => {
+        const rows = await tx.$queryRaw<{ id: string; queue: string; name: string; payload: unknown }[]>`
+          SELECT id, queue, name, payload FROM "OutboxMessage"
+          WHERE "dispatchedAt" IS NULL AND attempts < ${MAX_OUTBOX_ATTEMPTS}
+          ORDER BY "createdAt"
+          LIMIT ${limit}
+          FOR UPDATE SKIP LOCKED`;
+
+        const sent: string[] = [];
+        for (const row of rows) {
+          const knownQueue = (QUEUES as readonly string[]).includes(row.queue);
+          try {
+            // Checked up front: before the first connection, `add` waits for Redis instead of failing.
+            if (knownQueue && !this.queues.isConnected(row.queue)) throw new Error('Redis is not connected');
+            await this.queues.addRaw(row.queue, row.name, row.payload, row.id);
+            sent.push(row.id);
+          } catch (err) {
+            const message = (err as Error).message.slice(0, 500);
+            if (knownQueue && !this.queues.isConnected(row.queue)) {
+              // Redis is down, the row is fine: stop and retry the whole tail on the next tick.
+              await tx.outboxMessage.update({ where: { id: row.id }, data: { lastError: message } });
+              this.logOutage(message);
+              break;
+            }
+            // Redis answers, so the problem is this row: count the attempt and go on with the rest of the batch.
+            const { attempts } = await tx.outboxMessage.update({
+              where: { id: row.id },
+              data: { attempts: { increment: 1 }, lastError: message },
+              select: { attempts: true },
+            });
+            if (attempts >= MAX_OUTBOX_ATTEMPTS) this.logger.error(`DEAD outbox row ${row.name} ${row.id} after ${attempts} attempts: ${message}`);
+            else this.logger.warn(`Could not dispatch ${row.name} ${row.id} (attempt ${attempts}/${MAX_OUTBOX_ATTEMPTS}): ${message}`);
+          }
+        }
+        if (sent.length > 0) {
+          await tx.outboxMessage.updateMany({ where: { id: { in: sent } }, data: { dispatchedAt: new Date(), lastError: null } });
+        }
+        return sent.length;
+      },
+      { timeout: 15_000 },
+    );
+  }
+
+  /** The relay polls every 500 ms; during an outage one line per 10 s is enough. */
+  private logOutage(message: string) {
+    if (Date.now() - this.lastOutageLog < 10_000) return;
+    this.lastOutageLog = Date.now();
+    this.logger.warn(`Outbox paused, Redis is unavailable: ${message}`);
+  }
+
+  /** Hourly housekeeping: old outbox rows, expired sessions and sign-in tokens would otherwise grow forever. */
+  async cleanup(): Promise<number> {
+    const now = Date.now();
+    const results = await Promise.all([
+      this.prisma.outboxMessage.deleteMany({ where: { dispatchedAt: { lt: new Date(now - KEEP_DISPATCHED_DAYS * 24 * 3600 * 1000) } } }),
+      this.prisma.session.deleteMany({ where: { expiresAt: { lt: new Date(now) } } }),
+      this.prisma.magicLinkToken.deleteMany({ where: { expiresAt: { lt: new Date(now - 24 * 3600 * 1000) } } }),
+    ]);
+    return results.reduce((sum, r) => sum + r.count, 0);
+  }
+}

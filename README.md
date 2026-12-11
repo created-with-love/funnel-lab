@@ -1,10 +1,12 @@
 # Funnel Lab
 
 Build subscription quiz funnels, take payments in a sandbox and run A/B tests with honest statistics.
-A full-stack portfolio project: **Next.js 16 · NestJS 12 · PostgreSQL · Prisma · zod**.
+A full-stack portfolio project: **Next.js 16 · NestJS 12 · PostgreSQL · Redis · BullMQ · Prisma · zod**.
 
-> **Status: week 1 of 4.** The admin (sign-in, workspaces, funnel editor with publishing) works end to end.
-> Public funnel rendering, payments and experiments are next. The full plan is in [docs/SPEC.md](docs/SPEC.md).
+> **Status: week 1½ of 4.** The admin works end to end; the API has a Redis cache, BullMQ queues with a
+> transactional outbox, a worker process and a security baseline. Public funnel rendering, payments and experiments are next.
+>
+> 📐 **How it all works and why: [docs/architecture.md](docs/architecture.md)** · plan: [docs/SPEC.md](docs/SPEC.md)
 
 ## What works today
 
@@ -13,57 +15,102 @@ A full-stack portfolio project: **Next.js 16 · NestJS 12 · PostgreSQL · Prism
 - **Funnel editor**: the config is checked live in the browser with the same zod schemas the API uses.
   A draft with a broken graph can be saved, but only a valid graph can be published.
 - **Immutable published versions**, with a row lock so parallel publishes never get the same version number.
-- **Optimistic locking**: two tabs editing the same funnel → the second save gets a conflict instead of silently overwriting.
+- **Optimistic locking**: two tabs editing the same funnel → the second save gets a conflict instead of silently overwriting,
+  and publishing from a stale tab is refused, so nobody ships a draft they have not seen.
+- **Public funnel API with a Redis cache**: cache-aside with a mutable "live version" pointer and immutable version configs,
+  fail-open when Redis is down, single-flight against stampedes, `ETag`/`304` and CDN cache headers.
+- **Background jobs**: BullMQ queues and a separate worker process; jobs that must not be lost go through a
+  **transactional outbox** in Postgres. Retries with jittered exponential backoff, dead-letter, graceful shutdown.
+- **Security baseline**: rate limits shared across instances (Redis, atomic Lua), a per-email limit on sign-in links,
+  CSRF origin check, deny-by-default sessions, 404 for foreign workspaces, `helmet`, 256 KB body cap.
+- **Operability**: `/readyz` reports `degraded` (not down) without Redis; `/v1/ops/queues` (operators only, bearer token)
+  shows queue depth, dead jobs, outbox lag and dead outbox rows.
+
+## Why these pieces exist
+
+Each part of the stack was added to solve a specific problem. The table shows what it changes in **scaling**
+(handling more traffic with more instances), **maintenance** (making safe changes later) and **reliability**
+(behaving well when something fails). The long version, with diagrams, is in [docs/architecture.md](docs/architecture.md).
+
+| Pattern | Why it is here | Scaling | Maintenance | Reliability |
+|---|---|---|---|---|
+| **Shared zod contracts** (`packages/contracts`) | Web and API describe the same funnel, step and plan | — | A schema change shows up as type errors in both apps. The editor, the API and the worker use the same rules | Bad data is rejected at the edge (422), so it never reaches the database |
+| **Immutable published versions** | Marketers edit drafts while visitors see a stable funnel | Immutable data can be cached anywhere for a long time | Rollback is "point at version N-1"; drafts and live funnels never mix | Visitors in the middle of a funnel never see a half-edited config |
+| **Optimistic locking** (`revision`) | Two people (or tabs) edit the same funnel | No locks held between requests | One rule (`409` on a stale revision) instead of merge logic | Nobody silently overwrites someone else's work |
+| **Redis cache-aside** with a mutable pointer and immutable version keys | The public funnel is the hottest read path | Most reads skip Postgres, so the database keeps its capacity for writes. API instances share one warm cache | Only one small key is ever invalidated; version keys never need it | Fails open: without Redis, reads go to Postgres (`X-Cache: BYPASS`). Single-flight stops stampedes, TTL jitter avoids mass expiry |
+| **BullMQ queues + a separate worker process** | Slow or flaky work (emails, cache invalidation, later webhooks and rollups) must not run inside a request | API and workers scale independently: API by traffic, workers by queue depth. Separate queues keep a slow email provider from blocking anything else | One codebase, two entry points. Every job has a typed, validated payload in one registry (`queue/jobs.ts`) | Retries with jittered exponential backoff, a dead-letter set, graceful shutdown on deploy |
+| **Transactional outbox** | "Saved the data, lost the job" (or the reverse) cannot be allowed | Relays use `FOR UPDATE SKIP LOCKED`, so any number of workers share the work | A new reliable side effect is one `outbox.add(tx, …)` call in the existing transaction | A job exists if and only if its data committed. If Redis is down, jobs wait in Postgres. Duplicates are dropped by job id |
+| **Rate limits in Redis** (atomic Lua) | Brute force, email bombing, scraping | Limits hold across all instances, unlike in-memory counters that allow N × limit | One `RateLimiter` serves the global guard and per-email limits | Fails open during a Redis outage; `429` comes with `Retry-After` |
+| **Layered auth** (deny-by-default sessions, `Origin` CSRF check, workspace guard) | Admin data is multi-tenant | Stateless guards, one indexed lookup per request | New routes are protected by default; `@Public()` is an explicit, reviewable opt-out | Foreign workspaces return 404 (no enumeration). IDOR and CSRF are covered by tests |
+| **Health endpoints with degradation** (`/healthz`, `/readyz`, `/v1/ops/queues`) | Deploys and load balancers need truthful signals | The load balancer only removes instances that are really broken | One place to look during an incident: queue depth, dead jobs, outbox lag | A shared Redis outage reports `degraded` instead of taking every instance out of rotation |
+| **RFC 9457 errors** | One error format for every client | — | The frontend has one error handler; field issues come with paths | No stack traces or SQL leak to clients |
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-  B[Browser] -->|pages| W[Next.js app]
-  B -->|/api/*| W
+  B[Browser] -->|pages, /api/*| W[Next.js app]
   W -->|rewrite /api → /v1| A[NestJS API]
-  A --> P[(PostgreSQL)]
+  A --> P[(PostgreSQL<br/>source of truth)]
+  A --> R[(Redis<br/>cache · rate limits · BullMQ)]
+  K[Worker<br/>outbox relay + consumers] --> P
+  K --> R
   C[packages/contracts<br/>zod schemas] -.-> W
   C -.-> A
 ```
 
 ```
 apps/web            Next.js: admin today, public funnels next
-apps/api            NestJS REST API, Prisma schema and migrations
+apps/api            NestJS: API and worker (two entry points), Prisma schema and migrations
 packages/contracts  zod schemas shared by both: funnel config, DTOs, graph validation
-docs/               spec and architecture decision records
+e2e/                Playwright end-to-end tests against the full stack
+docs/               architecture, spec and architecture decision records
 ```
 
 ## Key decisions
 
 - [ADR-001](docs/adr/001-monorepo-and-shared-contracts.md) — one set of zod contracts for types and runtime validation on both sides;
   drafts are shape-checked, publishing also checks the graph (orphans, cycles, one terminal paywall).
+- [ADR-002](docs/adr/002-redis-bullmq-and-transactional-outbox.md) — Postgres is the truth, Redis is speed:
+  cache-aside for published funnels, BullMQ for jobs, a transactional outbox so a job exists if and only if its data change committed.
+- [ADR-009](docs/adr/009-security-baseline-and-rate-limits.md) — layered security: rate limits in Redis (fail open, per IP and per email),
+  CSRF, authorisation without enumeration, input limits, headers.
 - [ADR-007](docs/adr/007-cookie-sessions-instead-of-jwt.md) — opaque sessions in `HttpOnly` cookies, only hashes in the database,
   same-origin API through a rewrite, `Origin` check against CSRF.
 
 ## Quality
 
-- **27 tests**: unit tests for the funnel graph rules; API integration tests against a **real Postgres**
-  (single-use magic links, CSRF, workspace isolation, roles, optimistic locking, concurrent publishing).
+- **70 tests**: unit tests for the funnel graph rules and request contracts; API integration tests against a **real Postgres and Redis**
+  (single-use magic links, CSRF, forged cookies, workspace isolation, roles, optimistic locking, concurrent publishing,
+  cache hit/miss/invalidation, fail-open and fail-fast, self-healing of corrupted cache entries, outbox atomicity,
+  deduplication and poison rows, the worker running a job, rate limits).
+- **Playwright end-to-end tests** run the real stack (Next.js → NestJS + worker → Postgres + Redis) through a browser:
+  sign-in and single-use links, sign-out, create → validate → save → publish, visitors seeing only published versions
+  (and the new version right after publishing), conflicts between two tabs, the read-only demo, workspace isolation,
+  CSRF, per-email rate limits, security and cache headers, non-Latin funnel names and the editor on a phone.
 - Errors leave the API as RFC 9457 `application/problem+json`.
-- CI on every push: typecheck, tests with a Postgres service container, build.
+- CI on every push: typecheck, unit + integration tests with Postgres and Redis service containers, build, then the
+  Playwright suite (report uploaded on failure).
 
 ## Run locally
 
-Requirements: Node 24, pnpm 12, PostgreSQL (local, or `docker compose -f infra/docker-compose.yml up -d`).
+Requirements: Node 24, pnpm 12, Docker (or a local PostgreSQL and Redis).
 
 ```bash
+docker compose -f infra/docker-compose.yml up -d   # Postgres :5433, Redis :6380
 pnpm install
 cp apps/api/.env.example apps/api/.env       # point DATABASE_URL and TEST_DATABASE_URL at your Postgres
 cp apps/web/.env.example apps/web/.env.local
 pnpm db:migrate && pnpm db:seed               # schema + read-only demo workspace
-pnpm dev                                      # web on :3000, API on :4000
+pnpm dev                                      # web on :3000, API + embedded worker on :4000
 ```
 
 Open http://localhost:3000/admin/login. Without email delivery, the sign-in link is shown on the page in development.
 
 ```bash
-pnpm test        # unit + API integration tests (needs TEST_DATABASE_URL)
+pnpm test        # unit + API integration tests (needs TEST_DATABASE_URL and TEST_REDIS_URL)
+pnpm e2e         # Playwright: starts API (:4100) and web (:3100) itself, uses the test database
+                 # first time: pnpm --filter @funnel-lab/e2e exec playwright install chromium
 pnpm typecheck
 pnpm build
 ```
@@ -73,6 +120,7 @@ pnpm build
 | Week | Scope |
 |---|---|
 | ✅ 1 | Monorepo, contracts, auth, workspaces, funnel editor, publishing, CI |
+| ✅ 1½ | Redis cache, BullMQ + transactional outbox, worker process, rate limits in Redis, security headers |
 | 2 | Public funnel renderer (SSR + prefetch of the next step), event ingestion, consent, Lighthouse budgets |
 | 3 | Payments sandbox, webhook inbox with retries and idempotency, subscription state machine |
 | 4 | A/B tests, rollups, dashboard with z-test and SRM check, OpenTelemetry, k6, demo deploy |

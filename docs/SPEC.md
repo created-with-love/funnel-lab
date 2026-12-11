@@ -2,7 +2,8 @@
 
 > Пет-проєкт рівня Senior Full-stack: міні-платформа підписочних веб-воронок.
 > Конструктор квіз-воронок → швидкий публічний рендер → checkout і підписки → A/B-тести з аналітикою.
-> Версія 0.1, 2026-12-10.
+> Версія 0.2, 2026-12-11: додано Redis (кеш, ліміти запитів), BullMQ і transactional outbox, базовий рівень безпеки.
+> Як усе влаштовано зараз, людською мовою: [architecture.md](architecture.md).
 
 ---
 
@@ -65,9 +66,10 @@ flowchart LR
   end
   subgraph API host
     API[NestJS API]
-    WK[Worker<br/>pg-boss consumers]
+    WK[Worker<br/>outbox relay + BullMQ consumers]
   end
   DB[(PostgreSQL<br/>Neon)]
+  R[(Redis<br/>cache, rate limits, BullMQ)]
   PSP[Payment provider<br/>sandbox]
   OBS[OpenTelemetry → Grafana Cloud<br/>Sentry]
 
@@ -76,14 +78,16 @@ flowchart LR
   W -- REST, typed client --> API
   F -- events batch /e --> W -- proxy --> API
   API --> DB
+  API --> R
   WK --> DB
+  WK --> R
   PSP -- webhooks --> API
   API -- checkout session --> PSP
   API & WK & W -.-> OBS
 ```
 
 **Ключові принципи:**
-- **Одна база — одне джерело правди.** Черга (pg-boss) теж у Postgres, щоб ставити задачу в одній транзакції з бізнес-даними (transactional outbox без окремого брокера).
+- **Postgres — джерело правди, Redis — швидкість.** У Redis лише те, що можна втратити або відновити: кеш, лічильники лімітів, задачі в черзі. Задачі, які не можна загубити, спершу пишуться в таблицю outbox у тій самій транзакції, що й дані, і лише потім переносяться в BullMQ (ADR-002).
 - **API і воркер — один кодбейс NestJS, два процеси.** Однакові модулі, різні точки входу (`main.api.ts`, `main.worker.ts`).
 - **Публічна воронка — критичний шлях.** Мінімум JS, дані воронки кешуються на CDN (опублікована версія незмінна, тож кеш інвалідується лише при публікації нової).
 - **Події йдуть через same-origin проксі** (`/e` на домені воронки), щоб не губитися через блокувальники й мати first-party cookie.
@@ -116,7 +120,9 @@ pnpm workspaces + Turborepo (кеш збірок і тестів у CI).
 | API | NestJS 12, REST, OpenAPI | Модулі, DI, guards і pipes — показати бекенд-архітектуру |
 | Валідація і контракти | zod у `packages/contracts`, OpenAPI генерується з них | Один опис типів для фронту, API і рантайм-валідації |
 | БД | PostgreSQL 17/18 + Prisma; сирий SQL для аналітики | Prisma для CRUD, `$queryRaw` там, де потрібні вікна й агрегати |
-| Черга | pg-boss | Без Redis; enqueue в одній транзакції з даними (див. ADR-002) |
+| Кеш | Redis, cache-aside | Опубліковані воронки: вказівник на версію + незмінний конфіг версії; fail-open (ADR-002) |
+| Черга | BullMQ на Redis + transactional outbox у Postgres | Повтори з backoff, dead-letter, окремі черги; outbox гарантує, що задача не загубиться (ADR-002) |
+| Ліміти запитів | `@nestjs/throttler` зі сховищем у Redis | Спільні лічильники для всіх інстансів API, ліміт на email для magic link (ADR-009) |
 | Платежі | Paddle Billing sandbox через інтерфейс `PaymentProvider` + `FakeProvider` для тестів | Доступність для України; провайдер замінний (див. ADR-004) |
 | Auth | Сесії в Postgres, httpOnly cookie, magic link або Google OAuth | Без JWT у localStorage; простий відгук сесії |
 | Спостережуваність | OpenTelemetry (traces + metrics), pino, Sentry | Наскрізні трейси web → api → worker |
@@ -286,6 +292,11 @@ export const FunnelConfig = z.object({
 
 Префікс `/v1`. Адмінка — сесійна cookie + CSRF-токен. Публічні ендпоінти — без авторизації, з rate limit.
 
+> ℹ️ Це початковий план. Реалізовано інакше там, де знайшлось простіше рішення: CSRF — перевірка `Origin`, а не токен (ADR-007);
+> вхід — `POST /auth/verify` зі сторінки, а не `GET /auth/callback` (поштові сканери не «спалюють» посилання);
+> блокування — `revision` у тілі запиту, а не `If-Match`; список воронок поки обмежений 200 без курсорів; очищення CDN при публікації ще немає.
+> Актуальна картина — у [architecture.md](architecture.md).
+
 | Метод і шлях | Призначення |
 |---|---|
 | `POST /auth/magic-link`, `GET /auth/callback`, `POST /auth/logout` | Вхід в адмінку |
@@ -339,8 +350,9 @@ sequenceDiagram
   B->>PSP: pays (sandbox card)
   PSP->>API: POST /webhooks/paddle (signed)
   API->>API: verify signature, timestamp tolerance
-  API->>DB: INSERT inbox ON CONFLICT DO NOTHING + enqueue job (one transaction)
+  API->>DB: INSERT inbox ON CONFLICT DO NOTHING + INSERT outbox (one transaction)
   API-->>PSP: 200 (fast, < 100 ms)
+  WK->>DB: relay: outbox → BullMQ (jobId = outbox id)
   WK->>DB: lock inbox row, apply state machine to Subscription
   WK->>DB: mark processed / attempts++ / dead after N
 ```
@@ -368,7 +380,7 @@ sequenceDiagram
 |---|---|
 | Продуктивність | Бюджети з 9.1; `GET /public/funnels` p95 < 50 мс з кешем; `POST /public/events` p95 < 100 мс при 200 RPS (k6) |
 | Надійність | Вебхук відповідає < 100 мс; жодна подія оплати не губиться (inbox); graceful shutdown воркера |
-| Безпека | CSP з nonce, security headers, rate limit (публічні ендпоінти), CSRF для адмінки, перевірка підпису вебхуків, IDOR-тести, секрети лише в env, `pnpm audit` у CI |
+| Безпека | Див. ADR-009: ліміти в Redis (глобальний на IP, окремі на вхід і на email), CSRF через `Origin`, deny-by-default сесії, 404 для чужих воркспейсів, helmet, ліміт тіла 256 KB, zod на кожен вхід; далі — CSP з nonce, підпис вебхуків, `pnpm audit` у CI |
 | Приватність | Consent-банер; без згоди — жодних аналітичних подій; email зберігається лише після кроку email |
 | Доступність | Кроки воронки працюють з клавіатури, ролі `radiogroup`/`checkbox`, фокус керується при переході, axe у Playwright |
 | i18n | Тексти воронки — у конфігу; інтерфейс адмінки англійською |
@@ -412,13 +424,14 @@ sequenceDiagram
 
 **ADR:**
 - ADR-001 Монорепо і спільні контракти на zod.
-- ADR-002 pg-boss замість Redis/BullMQ: транзакційне додавання задач.
+- ADR-002 Redis для кешу й черг (BullMQ) + transactional outbox у Postgres.
 - ADR-003 Inbox pattern для вебхуків і ідемпотентність на рівні БД.
 - ADR-004 Абстракція `PaymentProvider`, Paddle sandbox + FakeProvider.
 - ADR-005 Детермінований розподіл, експозиція при показі, заборона зміни ваг.
 - ADR-006 Сирі події + rollup-таблиця; партиціювання подій.
 - ADR-007 Сесії в cookie замість JWT для адмінки.
 - ADR-008 Одна Next.js-аплікація для воронки й адмінки з окремими бюджетами бандла.
+- ADR-009 Базовий рівень безпеки й ліміти запитів у Redis.
 
 **Runbooks:** «Вебхук у статусі dead», «Черга росте», «Відкат релізу».
 
@@ -427,6 +440,7 @@ sequenceDiagram
 | Тиждень | Результат | Готово, коли |
 |---|---|---|
 | **1. Фундамент** | Монорепо, CI, docker-compose, Prisma-схема, auth, воркспейси, CRUD воронок, контракти | Адмінка: створити й зберегти воронку; CI зелений; preview-деплой працює |
+| **1½. Кеш, черга, безпека** ✅ | Redis, кеш опублікованих воронок, BullMQ + outbox, воркер, ліміти в Redis, helmet, `/readyz` з деградацією | Публікація одразу видна через API (за CDN — до хвилини); падіння Redis не ламає читання; 33 тести зелені |
 | **2. Воронка** | Публікація версій, публічний рендер, гілкування, предзавантаження, події через `/e`, consent | Пройти воронку на телефоні; Lighthouse ≥ 95; події в БД без дублів |
 | **3. Гроші** | PaymentProvider, checkout, вебхуки з inbox і чергою, машина станів, entitlements | E2E «оплата → доступ» зелений; дублі й перемішані вебхуки не ламають стан |
 | **4. Експерименти й полірування** | A/B, rollup, дашборд, z-тест, SRM, OTel, k6, README, ADR, демо-воркспейс | Критерії з розділу 1 виконано; пост у LinkedIn |
@@ -437,7 +451,8 @@ sequenceDiagram
 ## 16. Історії для співбесіди
 
 - «Як ти гарантуєш, що оплата не загубиться і не застосується двічі?» → inbox, унікальний ключ, черга, порядок подій, replay.
-- «Чому не Redis?» → транзакційне додавання задач, менше інфраструктури, де межа, коли Redis знадобиться.
+- «Де в тебе БД, кеш і черга і навіщо кожен?» → Postgres — правда, Redis — кеш і лічильники, BullMQ — фонова робота; outbox, щоб задача не загубилась між комітом і Redis; що буде, якщо Redis впаде.
+- «Як захищено API?» → порядок guard-ів, CSRF через `Origin`, 404 замість 403 для чужих воркспейсів, ліміти в Redis і чому fail-open, довіра до `X-Forwarded-For`.
 - «Як ти знаєш, що варіант B кращий?» → експозиція, z-тест, SRM, розмір вибірки, ризик підглядання.
 - «Як зробити це швидким?» → бюджети в CI, ISR + теги, предзавантаження, мінімум JS на воронці.
 - «Що буде при ×100 трафіку?» → партиціювання подій, окремий сервіс прийому подій, ClickHouse для аналітики, читання з репліки.
