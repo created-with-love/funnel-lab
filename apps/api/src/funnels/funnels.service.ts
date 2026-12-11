@@ -4,6 +4,7 @@ import {
   FunnelDraft,
   fitnessQuizTemplate,
   type CreateFunnelRequest,
+  type DailyStats,
   type FunnelDetail,
   type FunnelStats,
   type FunnelSummary,
@@ -11,6 +12,7 @@ import {
   type UpdateFunnelRequest,
 } from '@funnel-lab/contracts';
 import type { WorkspaceContext } from '../common/http';
+import { RollupService } from '../analytics/rollup.service';
 import { OutboxService } from '../outbox/outbox.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { PublicFunnelsService } from '../public/public-funnels.service';
@@ -32,6 +34,7 @@ export class FunnelsService {
     private readonly prisma: PrismaService,
     private readonly outbox: OutboxService,
     private readonly publicFunnels: PublicFunnelsService,
+    private readonly rollup: RollupService,
   ) {}
 
   async list(workspaceId: string): Promise<FunnelSummary[]> {
@@ -138,6 +141,12 @@ export class FunnelsService {
     const steps = config.steps.map((s) => ({ stepId: s.id, views: count(s.id, 'step_view'), completes: count(s.id, 'step_complete') }));
     const paywall = config.steps.find((s) => s.type === 'paywall');
     return { days, version, visitors: totals[0]?.visitors ?? 0, steps, checkoutStarts: paywall ? count(paywall.id, 'checkout_start') : 0, purchases };
+  }
+
+  /** Per-day trend from the rollup table. Empty until the funnel is published. */
+  async daily(workspaceId: string, id: string, days: number): Promise<DailyStats> {
+    const funnel = await this.find(workspaceId, id);
+    return funnel.publishedVersion === null ? [] : this.rollup.daily(id, funnel.publishedVersion, days);
   }
 
   private async find(workspaceId: string, id: string) {

@@ -187,6 +187,9 @@ importers:
       '@funnel-lab/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
+      '@funnel-lab/stats':
+        specifier: workspace:*
+        version: link:../../packages/stats
       '@nestjs/common':
         specifier: ^12.6.3
         version: 12.6.3(reflect-metadata@0.2.2)(rxjs@7.8.2)
@@ -342,6 +345,15 @@ importers:
       zod:
         specifier: ^4.6.7
         version: 4.6.7
+    devDependencies:
+      typescript:
+        specifier: 5.9.3
+        version: 5.9.3
+      vitest:
+        specifier: ^5.1.2
+        version: 5.1.2(@types/node@24.19.4)(vite@8.4.2(@types/node@24.19.4)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15))
+
+  packages/stats:
     devDependencies:
       typescript:
         specifier: 5.9.3

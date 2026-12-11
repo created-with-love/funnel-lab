@@ -1,4 +1,5 @@
 import { DynamicModule, Module } from '@nestjs/common';
+import { AnalyticsModule } from '../analytics/analytics.module';
 import { CacheModule } from '../cache/cache.module';
 import { ENV, type Env } from '../config/env';
 import { EmailSender, LogEmailSender } from '../email/email.sender';
@@ -20,7 +21,7 @@ export class WorkerModule {
     return {
       module: WorkerModule,
       global: true,
-      imports: [PrismaModule, RedisModule, CacheModule, QueueModule, OutboxModule, PublicFunnelsModule, PaymentsModule],
+      imports: [PrismaModule, RedisModule, CacheModule, QueueModule, OutboxModule, PublicFunnelsModule, PaymentsModule, AnalyticsModule],
       providers: [
         { provide: ENV, useValue: env },
         { provide: EmailSender, useClass: LogEmailSender },

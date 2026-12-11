@@ -55,6 +55,7 @@ export class WorkerHost implements OnApplicationBootstrap, OnApplicationShutdown
       .get('maintenance')
       .upsertJobScheduler('outbox-cleanup', { every: 3600_000 }, { name: 'outbox.cleanup', data: {} });
     await this.queues.get('maintenance').upsertJobScheduler('webhook-sweep', { every: 300_000 }, { name: 'webhook.sweep', data: {} });
+    await this.queues.get('maintenance').upsertJobScheduler('analytics-rollup', { every: 60_000 }, { name: 'analytics.rollup', data: {} });
     this.logger.log(`Consuming ${QUEUES.join(', ')}`);
   }
 

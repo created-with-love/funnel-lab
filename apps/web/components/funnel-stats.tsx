@@ -1,6 +1,7 @@
 'use client';
 
 import { useFunnelStats } from '@/lib/queries';
+import { DailyTrend } from './daily-trend';
 
 /** Unique visitors per step of the live version (last 7 days): where people drop off. */
 export function FunnelStatsCard({ ws, id, live }: { ws: string; id: string; live: boolean }) {
@@ -31,6 +32,7 @@ export function FunnelStatsCard({ ws, id, live }: { ws: string; id: string; live
           </tbody>
         </table>
       )}
+      <DailyTrend ws={ws} id={id} live={live} />
       {data && data.visitors > 0 && (
         <p className="muted small">
           {data.checkoutStarts} started checkout · <strong>{data.purchases} subscribed</strong> (confirmed by the payment provider,

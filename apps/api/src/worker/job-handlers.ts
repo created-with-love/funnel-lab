@@ -7,6 +7,7 @@ import { funnelTag } from '@funnel-lab/contracts';
 import { WebRevalidator } from './web-revalidator';
 import { FakeProviderService } from '../payments/fake/fake-provider.service';
 import { WebhookProcessor } from '../payments/webhook-processor';
+import { RollupService } from '../analytics/rollup.service';
 
 /** Which attempt this is, and whether it is the last one (a failure now sends the job to the dead-letter set). */
 export interface JobContext {
@@ -28,6 +29,7 @@ export class JobHandlers {
     private readonly web: WebRevalidator,
     private readonly webhooks: WebhookProcessor,
     private readonly fakeProvider: FakeProviderService,
+    private readonly rollup: RollupService,
   ) {}
 
   readonly handlers: Handlers = {
@@ -44,6 +46,7 @@ export class JobHandlers {
     'webhook.process': (p, ctx) => this.webhooks.process(p.inboxId, ctx),
     'webhook.sweep': () => this.webhooks.sweep(),
     'fake-provider.deliver': (p) => this.fakeProvider.deliver(p.event),
+    'analytics.rollup': () => this.rollup.run(),
     'outbox.cleanup': () => this.relay.cleanup(),
   };
 }

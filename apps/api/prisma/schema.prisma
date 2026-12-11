@@ -85,6 +85,7 @@ model Funnel {
   createdAt         DateTime        @default(now())
   updatedAt         DateTime        @updatedAt
   versions          FunnelVersion[]
+  experiments       Experiment[]
 
   @@unique([workspaceId, slug])
 }
@@ -131,6 +132,8 @@ model Event {
 
   /// Stats per funnel and time range (all versions).
   @@index([funnelId, occurredAt])
+  /// The rollup scans what arrived since its watermark.
+  @@index([receivedAt])
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -175,6 +178,8 @@ model Checkout {
 
   @@unique([provider, providerRef])
   @@index([funnelId, createdAt])
+  /// A/B results: did this exposed visitor start or finish a checkout?
+  @@index([visitorId])
 }
 
 model Customer {
@@ -270,4 +275,60 @@ model FakeProviderSubscription {
   currentPeriodEnd DateTime
   metadata         Json
   updatedAt        DateTime
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Experiments and analytics (week 4, ADR-005 and ADR-006).
+
+enum ExperimentStatus {
+  draft
+  running
+  stopped
+}
+
+/// A/B test of the paywall copy. At most one running per funnel (checked under a lock on the funnel row).
+model Experiment {
+  id        String           @id @default(uuid()) @db.Uuid
+  funnelId  String           @db.Uuid
+  key       String
+  status    ExperimentStatus @default(draft)
+  /// [{ key: "A", weight: 50, copy: {} }, { key: "B", weight: 50, copy: { headline: "…" } }]. Frozen once running.
+  variants  Json
+  /// Minimum detectable effect (relative) the sample size is planned for.
+  mde       Float
+  createdAt DateTime         @default(now())
+  startedAt DateTime?
+  stoppedAt DateTime?
+  funnel    Funnel           @relation(fields: [funnelId], references: [id], onDelete: Cascade)
+
+  @@unique([funnelId, key])
+  @@index([funnelId, status])
+}
+
+/// Exposure: this visitor saw this variant on the paywall (first time only). The unit of analysis of a test.
+model Assignment {
+  experimentId String   @db.Uuid
+  visitorId    String   @db.Uuid
+  variant      String
+  assignedAt   DateTime @default(now())
+
+  @@id([experimentId, visitorId])
+}
+
+/// Daily rollup for the trend chart: unique visitors per funnel, day (UTC) and step. `stepId` "*" = any step.
+/// Rebuilt by the worker for days that received events since the last run (watermark in RollupState).
+model DailyFunnelStat {
+  funnelId String   @db.Uuid
+  day      DateTime @db.Date
+  stepId   String
+  views    Int
+  updatedAt DateTime @updatedAt
+
+  @@id([funnelId, day, stepId])
+}
+
+/// Progress of incremental jobs: everything received up to `watermark` is already in the rollup.
+model RollupState {
+  name      String   @id
+  watermark DateTime
 }

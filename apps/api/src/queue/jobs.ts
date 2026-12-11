@@ -37,6 +37,11 @@ export const JOBS = {
     queue: 'fake-provider',
     payload: z.object({ event: z.record(z.string(), z.unknown()) }),
   },
+  /** Every minute: recount the days that received analytics events into the daily rollup (ADR-006). */
+  'analytics.rollup': {
+    queue: 'maintenance',
+    payload: z.object({}),
+  },
   /** Hourly housekeeping: dispatched outbox rows older than 7 days, expired sessions and sign-in tokens, old idempotency keys. */
   'outbox.cleanup': {
     queue: 'maintenance',

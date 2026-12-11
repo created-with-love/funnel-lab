@@ -303,11 +303,11 @@ export const FunnelConfig = z.object({
 | `GET/POST /workspaces/:ws/funnels` | Список і створення воронок |
 | `GET/PATCH /workspaces/:ws/funnels/:id` | Чернетка (оптимістичне блокування через `If-Match`/версію) |
 | `POST /workspaces/:ws/funnels/:id/publish` | Публікація → нова `FunnelVersion`, інвалідація CDN |
-| `GET/POST /workspaces/:ws/funnels/:id/experiments` | A/B-тести |
-| `POST /experiments/:id/start`, `/stop` | Керування тестом |
-| `GET /workspaces/:ws/funnels/:id/analytics?from&to&variant` | Конверсія по кроках, по варіантах, значущість |
+| `GET/POST /workspaces/:ws/funnels/:id/experiments` | A/B-тести з результатами (z-тест, SRM, розмір вибірки) ✅ |
+| `POST /workspaces/:ws/funnels/:id/experiments/:eid/start`, `/stop` | Керування тестом ✅ |
+| `GET /workspaces/:ws/funnels/:id/daily?days=14` | Тренд по днях із rollup ✅ |
 | `GET /public/funnels/:ws/:slug` | Опублікована версія (кешується, `ETag`) |
-| `POST /public/assign` | Розподіл відвідувача у варіанти активних тестів |
+| `POST /public/assign` | Варіант запущеного тесту для відвідувача (обчислюється, не записується; експозиція — подією) ✅ |
 | `POST /public/events` | Пакет подій (до 50), відповідь `202` |
 | `POST /public/checkout` | Створити checkout-сесію в провайдера (`Idempotency-Key` обовʼязковий) |
 | `POST /webhooks/:provider` | Прийом вебхуків |
@@ -446,7 +446,7 @@ sequenceDiagram
 | **1½. Кеш, черга, безпека** ✅ | Redis, кеш опублікованих воронок, BullMQ + outbox, воркер, ліміти в Redis, helmet, `/readyz` з деградацією | Публікація одразу видна через API (за CDN — до хвилини); падіння Redis не ламає читання; 33 тести зелені |
 | **2. Воронка** ✅ | Публічний рендер (ISR + версія в URL), гілкування, предзавантаження, події через `/e`, consent, CSP, бюджети Lighthouse у CI, статистика кроків в адмінці | Пройти воронку на телефоні; Lighthouse ≥ 95; події в БД без дублів; 77 тестів + 25 e2e + 4 perf зелені |
 | **3. Гроші** ✅ | PaymentProvider + FakeProvider (сторінка оплати, підписані вебхуки, режим хаосу), checkout з Idempotency-Key, inbox + outbox, машина станів, entitlements, runbook і replay мертвих вебхуків | E2E «оплата → доступ» зелений у режимі хаосу; дублі й перемішані вебхуки не ламають стан; 103 тести + 28 e2e. Адаптер Paddle — коли буде доступ до пісочниці (ADR-004) |
-| **4. Експерименти й полірування** | A/B, rollup, дашборд, z-тест, SRM, OTel, k6, README, ADR, демо-воркспейс | Критерії з розділу 1 виконано; пост у LinkedIn |
+| **4. Експерименти й полірування** ◐ | ✅ A/B, rollup, дашборд, z-тест, SRM, ADR-005/006 · далі OTel, k6, демо-деплой | Критерії з розділу 1 виконано; пост у LinkedIn |
 | **Далі** | AI-копірайт з evals, Sentry → PR пайплайн, партиціювання, мультимовність воронок | — |
 
 Щотижня — реліз і короткий запис у CHANGELOG, щоб історія комітів виглядала як робота над продуктом.

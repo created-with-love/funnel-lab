@@ -1,6 +1,6 @@
 'use client';
 
-import type { FunnelDetail, FunnelStats, FunnelSummary, Me } from '@funnel-lab/contracts';
+import type { DailyStats, Experiment, FunnelDetail, FunnelStats, FunnelSummary, Me } from '@funnel-lab/contracts';
 import { useQuery } from '@tanstack/react-query';
 import { api } from './api';
 
@@ -18,6 +18,22 @@ export const useFunnelStats = (ws: string, id: string, enabled: boolean) =>
     queryKey: [...keys.funnel(ws, id), 'stats'] as const,
     queryFn: () => api<FunnelStats>(`/workspaces/${ws}/funnels/${id}/stats`),
     enabled,
+    refetchInterval: 30_000,
+  });
+
+/** Visitors per day from the rollup (refreshed by the worker every minute). */
+export const useDailyStats = (ws: string, id: string, enabled: boolean) =>
+  useQuery({
+    queryKey: [...keys.funnel(ws, id), 'daily'] as const,
+    queryFn: () => api<DailyStats>(`/workspaces/${ws}/funnels/${id}/daily?days=14`),
+    enabled,
+    refetchInterval: 60_000,
+  });
+
+export const useExperiments = (ws: string, id: string) =>
+  useQuery({
+    queryKey: [...keys.funnel(ws, id), 'experiments'] as const,
+    queryFn: () => api<Experiment[]>(`/workspaces/${ws}/funnels/${id}/experiments`),
     refetchInterval: 30_000,
   });
 

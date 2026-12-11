@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { FunnelEvent, type EventBatch, type EventBatchResult } from '@funnel-lab/contracts';
+import { ExperimentsService } from '../experiments/experiments.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { PublicFunnelsService } from '../public/public-funnels.service';
 
@@ -7,6 +8,8 @@ const MAX_FUTURE_MS = 5 * 60_000; // client clocks drift; more than this is a br
 const MAX_PAST_MS = 7 * 24 * 3600_000; // offline queues older than a week are not worth skewing stats for
 // A real page sends events of one funnel version. More versions per batch means a forged batch that only costs lookups.
 const MAX_VERSIONS_PER_BATCH = 3;
+// A page shows one paywall: more exposures in one batch are a script trying to stuff an A/B arm.
+const MAX_EXPOSURES_PER_BATCH = 2;
 
 /**
  * Event ingestion: one INSERT per batch, idempotent by the client-generated id (ON CONFLICT DO NOTHING).
@@ -18,6 +21,7 @@ export class EventsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly publicFunnels: PublicFunnelsService,
+    private readonly experiments: ExperimentsService,
   ) {}
 
   async ingest({ events }: EventBatch): Promise<EventBatchResult> {
@@ -29,6 +33,9 @@ export class EventsService {
       const parsed = FunnelEvent.safeParse(raw);
       if (!parsed.success) continue;
       const event = parsed.data;
+      // Every event is about a step (the rollup groups by it); one without would be counted as "any step".
+      if (event.stepId === undefined) continue;
+      if (event.name === 'exposure' && valid.filter((e) => e.name === 'exposure').length >= MAX_EXPOSURES_PER_BATCH) continue;
       const at = Date.parse(event.occurredAt);
       if (at > now + MAX_FUTURE_MS || at < now - MAX_PAST_MS) continue;
 
@@ -39,7 +46,7 @@ export class EventsService {
         stepsByVersion.set(key, value ? new Set(value.steps.map((s) => s.id)) : null);
       }
       const steps = stepsByVersion.get(key);
-      if (!steps || (event.stepId !== undefined && !steps.has(event.stepId))) continue;
+      if (!steps || !steps.has(event.stepId)) continue;
       valid.push(event);
     }
 
@@ -48,6 +55,7 @@ export class EventsService {
         data: valid.map((e) => ({ ...e, occurredAt: new Date(e.occurredAt) })),
         skipDuplicates: true,
       });
+      await this.experiments.recordExposures(valid);
     }
     return { accepted: valid.length, rejected: events.length - valid.length };
   }

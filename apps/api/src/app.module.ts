@@ -9,6 +9,7 @@ import { ProblemFilter } from './common/problem.filter';
 import { ENV, type Env } from './config/env';
 import { EmailSender, LogEmailSender } from './email/email.sender';
 import { EventsModule } from './events/events.module';
+import { ExperimentsModule } from './experiments/experiments.module';
 import { FunnelsModule } from './funnels/funnels.module';
 import { HealthController } from './health/health.controller';
 import { OpsController } from './health/ops.controller';
@@ -52,6 +53,7 @@ export class AppModule {
         EventsModule,
         PublicFunnelsModule,
         PaymentsModule,
+        ExperimentsModule,
       ],
       controllers: [HealthController, OpsController, PublicFunnelsController, PaymentsController, FakeProviderController],
       providers: [

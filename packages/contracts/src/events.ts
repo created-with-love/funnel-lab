@@ -5,7 +5,8 @@ import { MAX_INT4, safeString } from './strings';
  * Analytics events from the public funnel (docs/architecture.md → "Події").
  * Sent only with the visitor's consent, in batches, through the same-origin `/e` endpoint.
  */
-export const EventName = z.enum(['step_view', 'step_complete', 'checkout_start']);
+/** `exposure`: the paywall showed a test variant (props: experiment, variant). It is what puts a visitor into a test. */
+export const EventName = z.enum(['step_view', 'step_complete', 'checkout_start', 'exposure']);
 export type EventName = z.infer<typeof EventName>;
 
 const key = z.string().regex(/^[a-z0-9_]{1,32}$/);

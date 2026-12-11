@@ -3,8 +3,8 @@
 Build subscription quiz funnels, take payments in a sandbox and run A/B tests with honest statistics.
 A full-stack portfolio project: **Next.js 16 · NestJS 12 · PostgreSQL · Redis · BullMQ · Prisma · zod**.
 
-> **Status: week 1½ of 4.** The admin works end to end; the API has a Redis cache, BullMQ queues with a
-> transactional outbox, a worker process and a security baseline. Public funnel rendering, payments and experiments are next.
+> **Status: week 4 of 4, in progress.** Funnels, payments in a sandbox and A/B tests work end to end.
+> Next: OpenTelemetry traces, a k6 load test and a public demo deploy.
 >
 > 📐 **How it all works and why: [docs/architecture.md](docs/architecture.md)** · plan: [docs/SPEC.md](docs/SPEC.md)
 
@@ -42,6 +42,12 @@ A full-stack portfolio project: **Next.js 16 · NestJS 12 · PostgreSQL · Redis
     - an impossible transition is checked against the provider;
     - failures are retried, then marked dead, and an operator can replay them.
   - **Access** is granted only after the provider confirms. The editor shows paid conversions.
+- **A/B tests of the paywall copy** (ADR-005): deterministic assignment (a hash of visitor and test, no lookup), a visitor
+  counts only once the paywall *showed* their variant, the server re-checks every exposure. Results per arm: provider-confirmed
+  purchases, difference with a 95 % interval and p-value (two-proportion z-test), a **sample ratio mismatch** alarm and the
+  sample size still needed, so nobody calls a test early. The math lives in `packages/stats`, tested against statistical tables.
+- **Daily rollup** (ADR-006): a worker job recounts only the days that received events (watermark), because unique visitors
+  do not add up; the editor shows a 14-day trend from it.
 - **Operability**: `/readyz` reports `degraded` (not down) without Redis; `/v1/ops/queues` (operators only, bearer token)
   shows queue depth, dead jobs, outbox lag and dead outbox rows.
 
@@ -98,6 +104,9 @@ docs/               architecture, spec and architecture decision records
   drafts are shape-checked, publishing also checks the graph (orphans, cycles, one terminal paywall).
 - [ADR-002](docs/adr/002-redis-bullmq-and-transactional-outbox.md) — Postgres is the truth, Redis is speed:
   cache-aside for published funnels, BullMQ for jobs, a transactional outbox so a job exists if and only if its data change committed.
+- [ADR-005](docs/adr/005-experiments-assignment-and-exposure.md) — A/B: assignment is a hash, exposure on view is the unit,
+  weights frozen, z-test + SRM + planned sample size;
+- [ADR-006](docs/adr/006-daily-rollup.md) — raw events plus a daily rollup that recounts touched days (unique visitors do not add up);
 - [ADR-009](docs/adr/009-security-baseline-and-rate-limits.md) — layered security: rate limits in Redis (fail open, per IP and per email),
   CSRF, authorisation without enumeration, input limits, headers.
 - [ADR-007](docs/adr/007-cookie-sessions-instead-of-jwt.md) — opaque sessions in `HttpOnly` cookies, only hashes in the database,
@@ -105,11 +114,12 @@ docs/               architecture, spec and architecture decision records
 
 ## Quality
 
-- **103 tests**: unit tests for the funnel graph rules and request contracts; API integration tests against a **real Postgres and Redis**
+- **117 tests**: unit tests for the funnel graph rules, request contracts and the A/B statistics (checked against tables); API integration tests against a **real Postgres and Redis**
   (single-use magic links, CSRF, forged cookies, workspace isolation, roles, optimistic locking, concurrent publishing,
   cache hit/miss/invalidation, fail-open and fail-fast, self-healing of corrupted cache entries, outbox atomicity, event validation (per event, no emails in props) and deduplication, version pinning (including a version requested before it was published), step stats, Next.js revalidation,
   deduplication and poison rows, the worker running a job, rate limits, and payments: idempotent checkout, signed webhooks, duplicates,
-  reordering, impossible transitions, dead webhooks and replay, the subscription state machine).
+  reordering, impossible transitions, dead webhooks and replay, the subscription state machine; experiments: one running test
+  per funnel under concurrent starts, deterministic assignment, forged exposures ignored, results per arm; the daily rollup recounting only touched days).
 - **Playwright end-to-end tests** run the real stack (Next.js → NestJS + worker → Postgres + Redis) through a browser:
   sign-in and single-use links, sign-out, create → validate → save → publish, visitors seeing only published versions
   (and the new version right after publishing), conflicts between two tabs, the read-only demo, workspace isolation,
@@ -119,7 +129,7 @@ docs/               architecture, spec and architecture decision records
   "Allow"; a visitor keeps their version while a new one is published; friendly 404s and CSP headers.
   Payments with webhooks in chaos mode: pay → "You're in!" with the trial date and the admin's paid count +1; a declined
   card returns to the same plan with a message; a double click opens one checkout; opening the thank-you URL without
-  paying grants nothing.
+  paying grants nothing. A/B: an owner starts a test, a visitor sees exactly their assigned variant and the admin counts them.
 - **Performance budgets** (`pnpm perf`): Lighthouse on a production build checks three funnel pages, and a test proves
   the next steps are prefetched (a click makes no network request).
 - Errors leave the API as RFC 9457 `application/problem+json`.
@@ -158,4 +168,4 @@ pnpm build
 | ✅ 1½ | Redis cache, BullMQ + transactional outbox, worker process, rate limits in Redis, security headers |
 | ✅ 2 | Public funnel renderer (ISR + prefetch of the next steps), version pinning, event ingestion, consent, CSP, Lighthouse budgets, step stats |
 | ✅ 3 | Payments (FakeProvider, Paddle adapter when a sandbox is available), idempotent checkout, webhook inbox with retries, subscription state machine, runbook |
-| 4 | A/B tests, rollups, dashboard with z-test and SRM check, OpenTelemetry, k6, demo deploy |
+| ◐ 4 | ✅ A/B tests, rollup, dashboard with z-test and SRM check · next: OpenTelemetry, k6, demo deploy |

@@ -13,7 +13,7 @@ export default async function globalSetup() {
 
   const pg = new Client({ connectionString: DATABASE_URL });
   await pg.connect();
-  await pg.query('TRUNCATE "Subscription", "Customer", "Checkout", "WebhookInbox", "IdempotencyKey", "FakeProviderSession", "FakeProviderSubscription", "Event", "OutboxMessage", "FunnelVersion", "Funnel", "Membership", "Workspace", "Session", "MagicLinkToken", "User" CASCADE');
+  await pg.query('TRUNCATE "Assignment", "Experiment", "DailyFunnelStat", "RollupState", "Subscription", "Customer", "Checkout", "WebhookInbox", "IdempotencyKey", "FakeProviderSession", "FakeProviderSubscription", "Event", "OutboxMessage", "FunnelVersion", "Funnel", "Membership", "Workspace", "Session", "MagicLinkToken", "User" CASCADE');
   await pg.end();
 
   execSync('npx tsx prisma/seed.ts', { cwd: api, env, stdio: 'pipe' });

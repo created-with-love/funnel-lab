@@ -47,7 +47,7 @@ export async function createTestApp(overrides: Record<string, string> = {}) {
 /** Clean slate for every test: empty tables and an empty Redis database (cache, rate limits, queues). */
 export async function resetDb(prisma: PrismaService, redis?: RedisService) {
   await prisma.$executeRawUnsafe(
-    'TRUNCATE "Subscription", "Customer", "Checkout", "WebhookInbox", "IdempotencyKey", "FakeProviderSession", "FakeProviderSubscription", "Event", "OutboxMessage", "FunnelVersion", "Funnel", "Membership", "Workspace", "Session", "MagicLinkToken", "User" CASCADE',
+    'TRUNCATE "Assignment", "Experiment", "DailyFunnelStat", "RollupState", "Subscription", "Customer", "Checkout", "WebhookInbox", "IdempotencyKey", "FakeProviderSession", "FakeProviderSubscription", "Event", "OutboxMessage", "FunnelVersion", "Funnel", "Membership", "Workspace", "Session", "MagicLinkToken", "User" CASCADE',
   );
   await redis?.flushdb();
 }

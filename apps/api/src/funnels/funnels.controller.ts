@@ -34,6 +34,15 @@ export class FunnelsController {
     return this.funnels.stats(ws.id, id, Math.min(Math.max(days, 1), 90));
   }
 
+  @Get(':id/daily')
+  daily(
+    @CurrentWorkspace() ws: WorkspaceContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Query('days', new DefaultValuePipe(14), ParseIntPipe) days: number,
+  ) {
+    return this.funnels.daily(ws.id, id, Math.min(Math.max(days, 1), 90));
+  }
+
   @Patch(':id')
   update(
     @CurrentWorkspace() ws: WorkspaceContext,
