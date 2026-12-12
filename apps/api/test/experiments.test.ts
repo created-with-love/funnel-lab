@@ -133,7 +133,9 @@ describe('experiments', () => {
     }
     expect(groups.none / 300).toBeGreaterThan(0.3); // ~40 % stay out
     expect(groups.none / 300).toBeLessThan(0.5);
-    expect(Math.abs(groups.A - groups.B) / (groups.A + groups.B)).toBeLessThan(0.2);
+    // ~180 visitors in the test: one standard deviation of this gap is ~0.075, so 0.3 fails about once in 15 000 runs
+    // (0.2 failed about once in 150, and did in CI). A broken split (everyone in one group) still gives 1.
+    expect(Math.abs(groups.A - groups.B) / (groups.A + groups.B)).toBeLessThan(0.3);
     expect(await ctx.prisma.assignment.count()).toBe(groups.A + groups.B);
   }, 30_000); // 320 requests in a row: a statistical check needs a sample, CI runners are slower than a laptop
 
