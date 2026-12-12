@@ -19,7 +19,7 @@ export async function signIn(page: Page, email = uniqueEmail()): Promise<string>
 /** Creates a funnel from the template and waits for the editor. Returns its id. */
 export async function createFunnel(page: Page, name: string): Promise<string> {
   await page.getByLabel('New funnel').fill(name);
-  await page.getByRole('button', { name: 'Create from template' }).click();
+  await page.getByRole('button', { name: 'Create funnel' }).click();
   await page.waitForURL(/\/funnels\/[0-9a-f-]{36}$/);
   await expect(page.getByLabel('Config (JSON)')).toBeVisible();
   return page.url().split('/').pop()!;

@@ -6,6 +6,7 @@ import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { useMemo, useState } from 'react';
 import { AdminHeader } from '@/components/admin-header';
+import { CopyActions } from '@/components/funnel-editor/copy-actions';
 import { FunnelTestsCard } from '@/components/funnel-editor/funnel-tests';
 import { JsonEditor, lineOfPath, syntaxErrorLine } from '@/components/funnel-editor/json-editor';
 import editor from '@/components/funnel-editor/funnel-editor.module.css';
@@ -87,10 +88,13 @@ function Editor({ ws, funnel, canEdit, onReload }: { ws: string; funnel: FunnelD
     setMessage(null);
   };
 
-  // A running or paused test shares this funnel's first step with its other funnels, and the API refuses to publish
-  // a different one (id, type, answer ids). Same query as the tests card, so no extra request.
+  // A running or paused test (or an ended one that ships its winner) shares this funnel's first step with its other
+  // funnels, and the API refuses to publish a different one (id, type, answer ids). Same query as the tests card.
   const tests = useExperiments(ws);
-  const lockingTest = (tests.data ?? []).find((t) => t.status !== 'draft' && t.variants.some((v) => v.funnelId === funnel.id));
+  // An ended test routes only through its entry funnel (A) and the winner it ships.
+  const routed = (t: NonNullable<typeof tests.data>[number]) =>
+    t.status === 'running' || t.status === 'paused' ? t.variants : t.status === 'ended' && t.winner ? t.variants.filter((v) => v.key === 'A' || v.key === t.winner) : [];
+  const lockingTest = (tests.data ?? []).find((t) => routed(t).some((v) => v.funnelId === funnel.id));
   const draftFirst = result.kind === 'graph' ? firstStepSignature(result.draft) : null;
   const firstStepLocked = !!lockingTest && funnel.liveFirstStep !== null && draftFirst !== null && draftFirst !== funnel.liveFirstStep;
 
@@ -165,6 +169,7 @@ function Editor({ ws, funnel, canEdit, onReload }: { ws: string; funnel: FunnelD
           {funnel.publishedVersion && funnel.hasUnpublishedChanges && <span className="badge badge-warn">unpublished changes</span>}
         </div>
         <div className="row">
+          {canEdit && <CopyActions ws={ws} funnel={funnel} dirty={dirty} />}
           <button className="btn" disabled={!canSave} onClick={() => result.kind === 'graph' && save.mutate(result.draft)}>
             {save.isPending ? 'Saving…' : 'Save draft'}
           </button>

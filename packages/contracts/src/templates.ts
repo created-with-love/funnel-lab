@@ -85,3 +85,30 @@ export const shortFitnessQuizTemplate: FunnelDraft = {
     { from: 'email', to: 'paywall' },
   ],
 };
+
+/**
+ * The smallest funnel that can be published: one question, the email step and a paywall. For building something that
+ * is not a fitness quiz without first deleting the fitness quiz.
+ */
+export const blankTemplate: FunnelDraft = {
+  theme: { primary: '#4f46e5', radius: 12 },
+  steps: [
+    { id: 'question', type: 'single', title: 'Your first question', options: [{ id: 'yes', label: 'Yes' }, { id: 'no', label: 'No' }] },
+    { id: 'email', type: 'email', title: 'Where should we send your results?' },
+    {
+      id: 'paywall',
+      type: 'paywall',
+      title: 'Your plan is ready',
+      plans: [{ id: 'monthly', title: '1 month', priceCents: 999, currency: 'USD', interval: 'month', trialDays: 7, highlighted: true }],
+      copy: { headline: 'Start today', cta: 'Start my plan' },
+    },
+  ],
+  routes: [
+    { from: 'question', to: 'email' },
+    { from: 'email', to: 'paywall' },
+  ],
+};
+
+/** What a new funnel can start from. */
+export const FUNNEL_TEMPLATES = { fitness: fitnessQuizTemplate, blank: blankTemplate } as const;
+export type FunnelTemplate = keyof typeof FUNNEL_TEMPLATES;

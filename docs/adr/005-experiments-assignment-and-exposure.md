@@ -65,8 +65,11 @@ target who takes part. Copy tests are removed; one model remains.
 - **The first step stays put:** publishing a different first step (id, type, options) of a funnel in a running or paused
   test is refused. The entry funnel must open with a choice or info step: answers leave the browser only for choices.
 - **Statuses:** draft → running ⇄ paused. Name, traffic and conditions change in place while paused. New groups or shares
-  after a start restart the test (participants and results cleared, back to draft): mixing two splits in one result
-  would bias it. (First version: groups froze at the first start; reviewers trying the demo found that a dead end.) A paused test keeps its participants' groups and admits nobody new.
+  after a start begin a new run (back to draft; the earlier run's settings and results are kept, assignments carry the
+  run number): mixing two splits in one result would bias it. Ramping up is done with the traffic share, which keeps
+  the groups comparable. (History: groups first froze at the first start, then a change wiped the results; product
+  testing found both a dead end.) `ended` freezes the results and may ship a winner: everyone who answers the first
+  step continues in the winner's funnel, uncounted. A paused test keeps its participants' groups and admits nobody new.
 - **Consequences:** one extra request on the entry funnel's first step (`running`, while the visitor reads), and an
   `assign` round trip only when a test runs (≤ 1.5 s, else the visitor stays in the entry funnel). Purchases count in
   any funnel of the test.

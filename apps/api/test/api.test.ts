@@ -281,3 +281,17 @@ describe('error format', () => {
     expect(body).toMatchObject({ title: 'Too many requests', detail: 'Too many requests. Try again later.' });
   });
 });
+
+describe('funnel templates and copies', () => {
+  it('a new funnel starts from the fitness quiz or a blank one; a copy takes the draft under a free address', async () => {
+    const { cookie, ws, funnel } = await ownerWithFunnel();
+    const blank = (await post(`/v1/workspaces/${ws}/funnels`, cookie).send({ name: 'Meditation', slug: 'meditation', template: 'blank' }).expect(201)).body;
+    expect(blank.draft.steps.map((s: { type: string }) => s.type)).toEqual(['single', 'email', 'paywall']);
+
+    await patch(`/v1/workspaces/${ws}/funnels/${funnel.id}`, cookie).send({ name: 'Quiz', revision: 0, draft: { ...fitnessQuizTemplate, theme: { primary: '#ff0066', radius: 4 } } }).expect(200);
+    const copy = (await post(`/v1/workspaces/${ws}/funnels/${funnel.id}/duplicate`, cookie).expect(201)).body;
+    expect(copy).toMatchObject({ name: 'Quiz (copy)', slug: 'quiz-copy', publishedVersion: null, draft: { theme: { primary: '#ff0066' } } });
+    const again = (await post(`/v1/workspaces/${ws}/funnels/${funnel.id}/duplicate`, cookie).expect(201)).body;
+    expect(again.slug).toBe('quiz-copy-2');
+  });
+});

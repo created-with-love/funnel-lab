@@ -66,6 +66,8 @@ label { display: grid; gap: 4px; font-size: 0.875rem; font-weight: 500; }
 .dot-status::before { content: ''; width: 8px; height: 8px; border-radius: 50%; background: #b8bccb; }
 .dot-status[data-status='running']::before { background: var(--success); box-shadow: 0 0 0 3px #e7f6ef; }
 .dot-status[data-status='paused']::before { background: #d48a00; }
+.dot-status[data-status='ended']::before { background: #6b7080; }
+.dot-status[data-shipping]::before { background: var(--primary); }
 .split-bar { display: flex; height: 8px; border-radius: 4px; overflow: hidden; gap: 2px; background: var(--surface); }
 .split-bar span { display: block; height: 100%; }
 .btn-small { padding: 4px 10px; font-size: 0.8125rem; }
@@ -76,3 +78,4 @@ select.input {
   background-repeat: no-repeat; background-position: right 12px center; background-size: 12px 8px;
 }
 select.input:disabled { cursor: not-allowed; opacity: 0.7; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }

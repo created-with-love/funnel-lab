@@ -40,7 +40,7 @@ export function FunnelTestsCard({ ws, funnelId, canEdit }: { ws: string; funnelI
               </div>
             </div>
             <div className="row" style={{ gap: 8, flexWrap: 'nowrap' }}>
-              <StatusLabel status={t.status} />
+              <StatusLabel status={t.status} winner={t.winner} />
               {canEdit && <StartPauseButton test={t} busy={act.isPending} onAction={(action) => act.mutate({ id: t.id, action })} />}
             </div>
           </div>

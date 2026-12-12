@@ -3,7 +3,7 @@ import {
   firstStepSignature,
   FunnelConfig,
   FunnelDraft,
-  fitnessQuizTemplate,
+  FUNNEL_TEMPLATES,
   type CreateFunnelRequest,
   type DailyStats,
   type FunnelDetail,
@@ -17,7 +17,7 @@ import { RollupService } from '../analytics/rollup.service';
 import { OutboxService } from '../outbox/outbox.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { PublicFunnelsService } from '../public/public-funnels.service';
-import type { Funnel } from '../generated/prisma/client';
+import { Prisma, type Funnel } from '../generated/prisma/client';
 
 const toSummary = (f: Omit<Funnel, 'draft'>): FunnelSummary => ({
   id: f.id,
@@ -52,10 +52,36 @@ export class FunnelsService {
   }
 
   async create(workspaceId: string, input: CreateFunnelRequest): Promise<FunnelDetail> {
-    const funnel = await this.prisma.funnel.create({
-      data: { workspaceId, name: input.name, slug: input.slug, draft: fitnessQuizTemplate },
-    });
-    return { ...toSummary(funnel), draft: fitnessQuizTemplate, liveFirstStep: null };
+    const draft = FUNNEL_TEMPLATES[input.template];
+    const funnel = await this.prisma.funnel.create({ data: { workspaceId, name: input.name, slug: input.slug, draft } });
+    return { ...toSummary(funnel), draft, liveFirstStep: null };
+  }
+
+  /**
+   * A copy of the funnel's current draft under a free address ("quiz-copy", "quiz-copy-2", …), never published: the
+   * usual start of an A/B variant. The source's first step comes along, so the copy can join a test with it.
+   */
+  async duplicate(workspaceId: string, id: string): Promise<FunnelDetail> {
+    const source = await this.find(workspaceId, id);
+    // The live version when there is one: a saved but unpublished first step would keep the copy out of a test with it.
+    const draft = source.publishedVersion === null
+      ? FunnelDraft.parse(source.draft)
+      : FunnelDraft.parse((await this.publicFunnels.versionConfig(id, source.publishedVersion)).value ?? source.draft);
+    const name = `${source.name.slice(0, 73)} (copy)`;
+    const base = `${source.slug.slice(0, 36).replace(/-+$/, '')}-copy`; // room for "-copy-999" within 48
+    for (let attempt = 0; ; attempt++) {
+      const taken = new Set((await this.prisma.funnel.findMany({ where: { workspaceId, slug: { startsWith: base } }, select: { slug: true } })).map((f) => f.slug));
+      let slug = base;
+      for (let n = 2; taken.has(slug); n++) slug = `${base}-${n}`;
+      try {
+        const funnel = await this.prisma.funnel.create({ data: { workspaceId, name, slug, draft } });
+        return this.get(workspaceId, funnel.id);
+      } catch (err) {
+        // Two copies at once took the same address: pick the next one.
+        if (attempt < 3 && err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') continue;
+        throw err;
+      }
+    }
   }
 
   /**
@@ -108,9 +134,24 @@ export class FunnelsService {
       if (funnel.publishedVersion !== null) {
         const live = await tx.funnelVersion.findUnique({ where: { funnelId_version: { funnelId: id, version: funnel.publishedVersion } } });
         if (live && firstStepSignature(FunnelConfig.parse(live.config)) !== firstStepSignature(parsed.data)) {
-          const tests = await tx.experiment.findMany({ where: { status: { in: ['running', 'paused'] }, funnel: { workspaceId } }, select: { name: true, variants: true } });
-          const inTest = tests.find((t) => (t.variants as { funnelId: string }[]).some((v) => v.funnelId === id));
-          if (inTest) throw new ConflictException(`"${inTest.name}" uses this funnel: its first step cannot change while the test is running or paused`);
+          // Running and paused tests route visitors by the first step; so does an ended test that ships its winner.
+          const tests = await tx.experiment.findMany({
+            where: { OR: [{ status: { in: ['running', 'paused'] } }, { status: 'ended', winner: { not: null } }], funnel: { workspaceId } },
+            select: { name: true, variants: true, status: true, winner: true },
+          });
+          // An ended test routes only through its entry funnel (A) and its winner: the losing funnels are free again.
+          const routed = (t: (typeof tests)[number]) => {
+            const variants = t.variants as { key: string; funnelId: string }[];
+            return t.status === 'ended' ? variants.filter((v) => v.key === 'A' || v.key === t.winner) : variants;
+          };
+          const inTest = tests.find((t) => routed(t).some((v) => v.funnelId === id));
+          if (inTest) {
+            throw new ConflictException(
+              inTest.status === 'ended'
+                ? `"${inTest.name}" sends its traffic to this funnel's group: stop that first, then change the first step`
+                : `"${inTest.name}" uses this funnel: its first step cannot change while the test is running or paused`,
+            );
+          }
         }
       }
 

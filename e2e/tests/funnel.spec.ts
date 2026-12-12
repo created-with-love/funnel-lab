@@ -84,7 +84,7 @@ test.describe('funnel lifecycle', () => {
 
   test('names without Latin letters still get a working funnel; blank names get a clear message', async ({ page }) => {
     await signIn(page);
-    await page.getByRole('button', { name: 'Create from template' }).click();
+    await page.getByRole('button', { name: 'Create funnel' }).click();
     await expect(page.locator('.error[role="alert"]')).toHaveText('Enter a name for the funnel');
 
     await createFunnel(page, '  Привіт світ  ');
@@ -130,7 +130,7 @@ test.describe('funnel lifecycle', () => {
     await createFunnel(page, 'Twins');
     await page.goto(`/admin/${ws}`);
     await page.getByLabel('New funnel').fill('Twins');
-    await page.getByRole('button', { name: 'Create from template' }).click();
+    await page.getByRole('button', { name: 'Create funnel' }).click();
     await expect(page.locator('.error[role="alert"]')).toHaveText('A funnel with this name already exists');
   });
 

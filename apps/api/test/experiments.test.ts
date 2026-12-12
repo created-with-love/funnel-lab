@@ -106,7 +106,11 @@ describe('experiments', () => {
     regrouped.variants[1] = { ...regrouped.variants[1]!, weight: 30 };
     await ctx.prisma.assignment.create({ data: { experimentId: runningId, visitorId: randomUUID(), variant: 'A' } });
     const restarted = (await as(ctx.http().patch(`${tests}/${runningId}`).set('Origin', ORIGIN)).send(regrouped).expect(200)).body;
-    expect(restarted).toMatchObject({ status: 'draft', startedAt: null, participants: 0 });
+    // A new run: participants count from zero, the earlier run is kept with its settings and results.
+    expect(restarted).toMatchObject({ status: 'draft', startedAt: null, participants: 0, run: 2 });
+    expect(restarted.history).toEqual([expect.objectContaining({ run: 1, traffic: 50 })]);
+    expect(restarted.history[0].results.variants[0]).toMatchObject({ key: 'A', visitors: 1 });
+    expect(await ctx.prisma.assignment.count({ where: { experimentId: runningId } })).toBe(1); // nothing deleted
     expect(restarted.variants.map((v: { weight: number }) => v.weight)).toEqual([70, 30]);
     // A draft can change anything.
     await as(ctx.http().patch(`${tests}/${otherId}`).set('Origin', ORIGIN)).send(regrouped).expect(200);
@@ -182,6 +186,46 @@ describe('experiments', () => {
     // An answer condition must name an option the first step has.
     const ghost = (await post(tests).set('Cookie', cookie).send(settings({ conditions: [{ type: 'answer', optionIds: ['fly'] }] })).expect(201)).body;
     expect((await post(`${tests}/${ghost.id}/start`).set('Cookie', cookie).expect(409)).body.detail).toMatch(/options/);
+  });
+
+  it('ending: keep A stops the test; ship B sends everyone to B uncounted and guards the entry funnel', async () => {
+    const { cookie, funnelId, challengerId, tests, settings } = await twoFunnels();
+    const as = (req: ReturnType<typeof post>) => req.set('Cookie', cookie);
+    const draft = (await as(post(tests)).send(settings()).expect(201)).body;
+    await as(post(`${tests}/${draft.id}/end`)).send({ winner: 'A' }).expect(409); // never started: delete instead
+    await as(post(`${tests}/${draft.id}/start`)).expect(200);
+    const visitor = randomUUID();
+    await assign(funnelId, visitor);
+
+    // Keep A: no test any more.
+    const kept = (await as(post(`${tests}/${draft.id}/end`)).send({ winner: 'A' }).expect(200)).body;
+    expect(kept).toMatchObject({ status: 'ended', winner: null, participants: 1 });
+    expect((await ctx.http().get(`/v1/public/experiments/running?funnelId=${funnelId}`).expect(200)).body).toEqual({ running: false });
+    await as(ctx.http().patch(`${tests}/${draft.id}`).set('Origin', ORIGIN)).send(settings({ name: 'x' })).expect(409); // final
+
+    // Ship B (the winner can be changed later): every visitor goes to B, nobody is stored.
+    const shipped = (await as(post(`${tests}/${draft.id}/end`)).send({ winner: 'B' }).expect(200)).body;
+    expect(shipped).toMatchObject({ status: 'ended', winner: 'B' });
+    for (let i = 0; i < 5; i++) {
+      const { experiment } = (await assign(funnelId, randomUUID())).body;
+      expect(experiment).toMatchObject({ variant: 'B', next: { funnelId: challengerId } });
+    }
+    expect(await ctx.prisma.assignment.count({ where: { experimentId: draft.id } })).toBe(1);
+    // A visitor without analytics consent is routed too (never counted); while a test runs, they stay out of it.
+    expect((await assign(funnelId, randomUUID(), { participate: false })).body.experiment).toMatchObject({ variant: 'B' });
+    // Results froze at the end: a purchase after it (an A participant buying in the winner's funnel) does not count.
+    await ctx.prisma.checkout.create({
+      data: { id: randomUUID(), funnelId: challengerId, version: 1, planId: 'x', email: 'a@example.com', visitorId: visitor, provider: 'fake', providerRef: randomUUID(), url: 'https://x', status: 'completed' },
+    });
+    const frozen = (await as(ctx.http().get(`${tests}/${draft.id}`)).expect(200)).body;
+    expect(frozen.results.variants.map((v: { purchases: number }) => v.purchases)).toEqual([0, 0]);
+
+    // While it ships, another test cannot take the entry funnel, and the funnels' first step is guarded.
+    const second = (await as(post(tests)).send(settings({ name: 'Second' })).expect(201)).body;
+    expect((await as(post(`${tests}/${second.id}/start`)).expect(409)).body.detail).toMatch(/sends this funnel's traffic/);
+    // Stop shipping: back to the entry funnel, and the other test may start.
+    await as(post(`${tests}/${draft.id}/end`)).send({ winner: 'A' }).expect(200);
+    await as(post(`${tests}/${second.id}/start`)).expect(200);
   });
 
   it('a test row cached by another process (paused there, groups changed) admits nobody new', async () => {

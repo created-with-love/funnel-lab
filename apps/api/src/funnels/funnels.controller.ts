@@ -52,6 +52,12 @@ export class FunnelsController {
     return this.funnels.update(ws.id, id, body);
   }
 
+  @Post(':id/duplicate')
+  @HttpCode(201)
+  duplicate(@CurrentWorkspace() ws: WorkspaceContext, @Param('id', ParseUUIDPipe) id: string) {
+    return this.funnels.duplicate(ws.id, id);
+  }
+
   @Post(':id/publish')
   @HttpCode(201)
   publish(

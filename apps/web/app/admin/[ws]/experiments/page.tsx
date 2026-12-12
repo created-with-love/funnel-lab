@@ -146,7 +146,7 @@ function Row({ ws, t, canEdit, busy, onAction }: { ws: string; t: ExperimentSumm
         <div className="muted small">entry: {t.variants[0]?.funnel?.name ?? 'deleted funnel'}</div>
       </td>
       <td>
-        <StatusLabel status={t.status} />
+        <StatusLabel status={t.status} winner={t.winner} />
       </td>
       <td style={{ minWidth: 200 }}>
         <SplitBar variants={t.variants} />

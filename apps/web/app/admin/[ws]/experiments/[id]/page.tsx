@@ -62,6 +62,18 @@ export default function ExperimentPage() {
     onError: fail,
     onSettled: refresh,
   });
+  const end = useMutation({
+    mutationFn: (winner: string) => api<Experiment>(`/workspaces/${ws}/experiments/${id}/end`, { method: 'POST', body: { winner } }),
+    onSuccess: () => {
+      setMessage(null);
+      setEnding(false);
+    },
+    onError: fail,
+    onSettled: refresh,
+  });
+  const [ending, setEnding] = useState(false); // the "End test" choice is open
+  // A change from elsewhere (another tab ended or regrouped it) closes the choice: its groups may be stale.
+  useEffect(() => setEnding(false), [exp?.status, exp?.run]);
   const remove = useMutation({
     mutationFn: () => api(`/workspaces/${ws}/experiments/${id}`, { method: 'DELETE' }),
     onSuccess: async () => {
@@ -93,7 +105,7 @@ export default function ExperimentPage() {
   }
 
   const started = exp.startedAt !== null;
-  const editable = canEdit && exp.status !== 'running';
+  const editable = canEdit && exp.status !== 'running' && exp.status !== 'ended';
   const groupsEditable = editable;
   const total = form.variants.reduce((s, v) => s + v.weight, 0);
   const update = (patch: Partial<Form>) => {
@@ -119,7 +131,7 @@ export default function ExperimentPage() {
     const parsed = UpdateExperimentRequest.safeParse({ ...form, name: form!.name.trim(), mde: exp!.mde });
     if (!parsed.success) return setMessage({ error: true, text: parsed.error.issues[0]?.message ?? 'Check the settings' });
     const regrouped = JSON.stringify(parsed.data.variants) !== JSON.stringify(exp!.variants.map(({ key, funnelId, weight }) => ({ key, funnelId, weight })));
-    if (started && regrouped && !confirm('New groups or shares start the test over: its participants and results are cleared. Continue?')) return;
+    if (started && regrouped && !confirm('New groups or shares start a new run: participants count from zero, and this run’s results move to “Earlier runs”. Continue?')) return;
     save.mutate(parsed.data);
   }
 
@@ -134,20 +146,25 @@ export default function ExperimentPage() {
           <div className="stack" style={{ gap: 4 }}>
             <h1 style={{ margin: 0 }}>{exp.name}</h1>
             <div className="row small muted">
-              <StatusLabel status={exp.status} />
+              <StatusLabel status={exp.status} winner={exp.winner} />
               <span>· {exp.participants} participants</span>
               {exp.startedAt && <span>· since {new Date(exp.startedAt).toLocaleDateString()}</span>}
             </div>
           </div>
           {showControls && (
             <div className="row">
-              {exp.status === 'running' ? (
+              {exp.status === 'ended' ? null : exp.status === 'running' ? (
                 <button className="btn" disabled={!canEdit || act.isPending} onClick={() => act.mutate('pause')}>
                   ❚❚ Pause
                 </button>
               ) : (
                 <button className="btn btn-primary" disabled={!canEdit || act.isPending || dirty} title={dirty ? 'Save the settings first' : undefined} onClick={() => act.mutate('start')}>
                   ▶ {exp.status === 'draft' ? 'Start test' : 'Resume'}
+                </button>
+              )}
+              {(exp.status === 'running' || exp.status === 'paused') && (
+                <button className="btn" disabled={!canEdit} aria-expanded={ending} onClick={() => setEnding((v) => !v)}>
+                  ■ End test…
                 </button>
               )}
               {exp.status !== 'running' && (
@@ -169,10 +186,31 @@ export default function ExperimentPage() {
           </p>
         )}
 
+        {ending && canEdit && (exp.status === 'running' || exp.status === 'paused') && <EndChoice exp={exp} busy={end.isPending || act.isPending} onEnd={(winner) => end.mutate(winner)} onCancel={() => setEnding(false)} />}
+        {exp.status === 'ended' && <EndedNotice exp={exp} canEdit={canEdit} busy={end.isPending} onChange={(winner) => end.mutate(winner)} />}
+
         <section className="card stack" aria-labelledby="results">
-          <h2 id="results" style={{ margin: 0, fontSize: '1.1rem' }}>Results</h2>
+          <h2 id="results" style={{ margin: 0, fontSize: '1.1rem' }}>
+            Results{exp.history.length > 0 ? ` · run ${exp.run}` : ''}
+          </h2>
           <Results exp={exp} />
         </section>
+
+        {exp.history.length > 0 && (
+          <section className="card stack" aria-labelledby="history">
+            <h2 id="history" style={{ margin: 0, fontSize: '1.1rem' }}>Earlier runs</h2>
+            <p className="muted small" style={{ margin: 0 }}>Each run had its own groups or shares, so their numbers are kept apart rather than added up.</p>
+            {exp.history.map((h) => (
+              <details key={h.run}>
+                <summary>
+                  Run {h.run} · {new Date(h.startedAt).toLocaleDateString()} – {new Date(h.endedAt).toLocaleDateString()} ·{' '}
+                  {h.variants.map((v) => `${v.key} ${v.weight}%`).join(' / ')} · {h.results.variants.reduce((n, v) => n + v.visitors, 0)} participants
+                </summary>
+                <Results exp={{ ...exp, status: 'ended', variants: h.variants, results: h.results }} archived />
+              </details>
+            ))}
+          </section>
+        )}
 
         <form className="card stack" onSubmit={submit} aria-labelledby="settings">
           <div className="row" style={{ justifyContent: 'space-between' }}>
@@ -201,7 +239,11 @@ export default function ExperimentPage() {
             <div className="stack" style={{ gap: 8 }}>
               <div className="row" style={{ justifyContent: 'space-between' }}>
                 <strong>Groups</strong>
-                {started && <span className="muted small">Changing the groups or their shares starts the test over: participants and results are cleared.</span>}
+                {started && exp.status !== 'ended' && (
+                  <span className="muted small">
+                    To roll out gradually, raise <b>Traffic in the test</b>: results are kept. New groups or shares start a new run.
+                  </span>
+                )}
               </div>
               <SplitBar variants={form.variants.map((v) => ({ ...v, funnel: null }))} />
               {form.variants.map((v, i) => (
@@ -370,5 +412,59 @@ function AddGroup({ taken, funnels, onAdd }: { ws: string; taken: string[]; funn
         <option key={f.id} value={f.id}>{f.name}</option>
       ))}
     </select>
+  );
+}
+
+/** Ending a test: keep the entry funnel, or send everyone who answers the first step to a group's funnel. */
+function EndChoice({ exp, busy, onEnd, onCancel }: { exp: Experiment; busy: boolean; onEnd: (winner: string) => void; onCancel: () => void }) {
+  const [winner, setWinner] = useState('A');
+  return (
+    <section className="card stack" aria-labelledby="end-title">
+      <h2 id="end-title" style={{ margin: 0, fontSize: '1.1rem' }}>End the test</h2>
+      <p className="muted small" style={{ margin: 0 }}>Results are kept as they are now. You can change this choice later.</p>
+      <fieldset className="stack" style={{ border: 0, margin: 0, padding: 0, gap: 8 }}>
+        <legend className="sr-only">What happens to the traffic</legend>
+        {exp.variants.map((v, i) => (
+          <label key={v.key} className="row" style={{ gap: 8, fontWeight: 400 }}>
+            <input type="radio" name="winner" value={v.key} checked={winner === v.key} onChange={() => setWinner(v.key)} />
+            <GroupTag index={i} />
+            {v.key === 'A' ? (
+              <span>Keep the entry funnel: <b>{v.funnel?.name ?? 'deleted funnel'}</b> goes on as before</span>
+            ) : (
+              <span>Ship <b>{v.funnel?.name ?? 'deleted funnel'}</b>: everyone who answers the first step continues there</span>
+            )}
+          </label>
+        ))}
+      </fieldset>
+      <div className="row">
+        <button className="btn btn-primary" disabled={busy} onClick={() => onEnd(winner)}>{busy ? 'Ending…' : 'End test'}</button>
+        <button className="btn" onClick={onCancel}>Cancel</button>
+      </div>
+    </section>
+  );
+}
+
+/** What an ended test does now, and a way to change it (ship another group, or stop shipping). */
+function EndedNotice({ exp, canEdit, busy, onChange }: { exp: Experiment; canEdit: boolean; busy: boolean; onChange: (winner: string) => void }) {
+  const shipped = exp.variants.find((v) => v.key === exp.winner);
+  return (
+    <div className="notice row" style={{ justifyContent: 'space-between' }}>
+      <span role="status">
+        Ended {exp.endedAt ? new Date(exp.endedAt).toLocaleDateString() : ''}.{' '}
+        {shipped ? (
+          <>Everyone who answers the first step now continues in <b>{shipped.funnel?.name ?? 'a deleted funnel'}</b> (group {shipped.key}); they are not counted.</>
+        ) : (
+          <>The entry funnel goes on as before.</>
+        )}
+      </span>
+      {canEdit && (
+        <span className="row" style={{ gap: 6 }}>
+          {shipped && <button className="btn btn-small" disabled={busy} onClick={() => onChange('A')}>Stop shipping</button>}
+          {exp.variants.filter((v) => v.key !== 'A' && v.key !== exp.winner).map((v) => (
+            <button key={v.key} className="btn btn-small" disabled={busy} onClick={() => onChange(v.key)}>Ship {v.key}</button>
+          ))}
+        </span>
+      )}
+    </div>
   );
 }

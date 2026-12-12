@@ -45,6 +45,8 @@ export type Me = z.infer<typeof Me>;
 export const CreateFunnelRequest = z.object({
   name: funnelName,
   slug,
+  /** What to start from: the demo fitness quiz, or a blank question → email → paywall. */
+  template: z.enum(['fitness', 'blank']).default('fitness'),
 });
 export type CreateFunnelRequest = z.infer<typeof CreateFunnelRequest>;
 

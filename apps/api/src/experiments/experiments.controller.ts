@@ -1,6 +1,6 @@
 import { Body, Controller, Delete, Get, Headers, HttpCode, Param, ParseUUIDPipe, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
-import { AssignRequest, CreateExperimentRequest, UpdateExperimentRequest } from '@funnel-lab/contracts';
+import { AssignRequest, CreateExperimentRequest, EndExperimentRequest, UpdateExperimentRequest } from '@funnel-lab/contracts';
 import { CurrentWorkspace, Public, type WorkspaceContext } from '../common/http';
 import { ZodPipe } from '../common/zod.pipe';
 import { VISITOR_LIMIT_PER_MINUTE } from '../events/events.controller';
@@ -43,6 +43,12 @@ export class ExperimentsController {
   @HttpCode(200)
   pause(@CurrentWorkspace() ws: WorkspaceContext, @Param('id', ParseUUIDPipe) id: string) {
     return this.experiments.pause(ws.id, id);
+  }
+
+  @Post(':id/end')
+  @HttpCode(200)
+  end(@CurrentWorkspace() ws: WorkspaceContext, @Param('id', ParseUUIDPipe) id: string, @Body(new ZodPipe(EndExperimentRequest)) body: EndExperimentRequest) {
+    return this.experiments.end(ws.id, id, body.winner);
   }
 
   @Delete(':id')

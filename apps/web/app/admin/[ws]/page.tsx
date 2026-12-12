@@ -27,6 +27,7 @@ export default function WorkspacePage() {
   const { canEdit, error: meError } = useWorkspace(ws);
   const funnels = useFunnels(ws);
   const [name, setName] = useState('');
+  const [template, setTemplate] = useState<'fitness' | 'blank'>('fitness');
   const [error, setError] = useState<string | null>(null);
 
   const create = useMutation({
@@ -50,7 +51,7 @@ export default function WorkspacePage() {
     // Different names can share a slug ("Yoga!" and "Yoga?"): keep the name, make the URL unique.
     let slug = slugify(trimmed);
     if (existing.some((f) => f.slug === slug)) slug = `${slug.slice(0, 41).replace(/-+$/, '')}-${randomSuffix()}`;
-    const parsed = CreateFunnelRequest.safeParse({ name: trimmed, slug });
+    const parsed = CreateFunnelRequest.safeParse({ name: trimmed, slug, template });
     if (!parsed.success) return setError(parsed.error.issues[0]?.message ?? 'Invalid name');
     setError(null);
     create.mutate(parsed.data);
@@ -72,8 +73,15 @@ export default function WorkspacePage() {
               New funnel
               <input className="input" placeholder="e.g. Yoga quiz — spring" value={name} onChange={(e) => setName(e.target.value)} />
             </label>
+            <label style={{ minWidth: 220 }}>
+              Start from
+              <select className="input" value={template} onChange={(e) => setTemplate(e.target.value as 'fitness' | 'blank')}>
+                <option value="fitness">Fitness quiz (example)</option>
+                <option value="blank">Blank: question → email → paywall</option>
+              </select>
+            </label>
             <button className="btn btn-primary" style={{ alignSelf: 'end' }} disabled={create.isPending}>
-              Create from template
+              Create funnel
             </button>
             {error && <p className="error" role="alert" style={{ width: '100%' }}>{error}</p>}
           </form>

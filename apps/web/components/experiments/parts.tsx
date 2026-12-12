@@ -5,12 +5,14 @@ import type { Experiment, ExperimentCondition, ExperimentStatus, ExperimentSumma
 /** Fixed order, never cycled: group A is always the first colour. Groups are also always labelled by letter. */
 export const GROUP_COLORS = ['#4f46e5', '#0d9488', '#d97706', '#db2777'] as const;
 
-const STATUS_TEXT: Record<ExperimentStatus, string> = { draft: 'Draft', running: 'Running', paused: 'Paused' };
+const STATUS_TEXT: Record<ExperimentStatus, string> = { draft: 'Draft', running: 'Running', paused: 'Paused', ended: 'Ended' };
 
-export function StatusLabel({ status }: { status: ExperimentStatus }) {
+/** `winner`: an ended test that sends its traffic to group B–D says so ("Ended · ships B"). */
+export function StatusLabel({ status, winner }: { status: ExperimentStatus; winner?: string | null }) {
   return (
-    <span className="dot-status small" data-status={status}>
+    <span className="dot-status small" data-status={status} data-shipping={(status === 'ended' && !!winner) || undefined}>
       {STATUS_TEXT[status]}
+      {status === 'ended' && winner ? ` · ships ${winner}` : ''}
     </span>
   );
 }
@@ -66,7 +68,8 @@ const SRM_ALARM = 0.001;
  * Per group: visitors, checkouts, confirmed purchases and the lift against A with its 95 % interval. The verdict
  * waits for the planned sample: stopping at the first p < 0.05 ("peeking") finds effects that are not there.
  */
-export function Results({ exp }: { exp: Experiment }) {
+/** `archived`: an earlier run, shown collapsed: its warning is plain text, not an alert announced while hidden. */
+export function Results({ exp, archived = false }: { exp: Experiment; archived?: boolean }) {
   const { variants, srmPValue, neededPerVariant } = exp.results;
   const minVisitors = Math.min(...variants.map((v) => v.visitors));
   const enough = neededPerVariant !== null && minVisitors >= neededPerVariant;
@@ -75,7 +78,7 @@ export function Results({ exp }: { exp: Experiment }) {
   return (
     <div className="stack">
       {srmPValue < SRM_ALARM && (
-        <p className="notice" role="alert" style={{ margin: 0 }}>
+        <p className="notice" role={archived ? undefined : 'alert'} style={{ margin: 0 }}>
           ⚠ Sample ratio mismatch (p = {srmPValue.toExponential(1)}): the split does not match the planned shares. Results cannot be
           trusted; check the assignment and tracking.
         </p>
@@ -129,6 +132,7 @@ export function Results({ exp }: { exp: Experiment }) {
 
 /** The one start / pause button of a test: what it does depends on the status. */
 export function StartPauseButton({ test, busy, onAction }: { test: Pick<ExperimentSummary, 'name' | 'status'>; busy: boolean; onAction: (a: 'start' | 'pause') => void }) {
+  if (test.status === 'ended') return null; // final: the test's page shows what it ships
   return test.status === 'running' ? (
     <button className="btn" disabled={busy} onClick={() => onAction('pause')} aria-label={`Pause ${test.name}`}>
       ❚❚ Pause

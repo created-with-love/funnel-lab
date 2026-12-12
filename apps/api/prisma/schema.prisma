@@ -290,6 +290,8 @@ enum ExperimentStatus {
   draft
   running
   paused
+  /// Over: results frozen. With a `winner`, everyone who finishes the first step goes to that group's funnel.
+  ended
 }
 
 /// A/B test between funnels: `funnelId` is the entry funnel (group A). At most one running per entry funnel
@@ -309,8 +311,14 @@ model Experiment {
   mde         Float
   createdAt   DateTime         @default(now())
   startedAt   DateTime?
+  /// Current run. New groups or shares after a start archive the run (ExperimentRun) and begin the next one.
+  run         Int              @default(1)
+  /// Ended tests only: the group (B–D) all traffic goes to after the first step. Null: the entry funnel goes on.
+  winner      String?
+  endedAt     DateTime?
   funnel      Funnel           @relation(fields: [funnelId], references: [id], onDelete: Cascade)
   assignments Assignment[]
+  runs        ExperimentRun[]
 
   @@index([funnelId, status])
 }
@@ -319,11 +327,27 @@ model Experiment {
 model Assignment {
   experimentId String   @db.Uuid
   visitorId    String   @db.Uuid
+  /// The run the visitor joined: results count the current run; earlier runs keep theirs.
+  run          Int        @default(1)
   variant      String
   assignedAt   DateTime   @default(now())
   experiment   Experiment @relation(fields: [experimentId], references: [id], onDelete: Cascade)
 
-  @@id([experimentId, visitorId])
+  @@id([experimentId, visitorId, run])
+}
+
+/// An earlier run of a test: its settings, kept so its results can still be shown after the groups changed.
+model ExperimentRun {
+  experimentId String     @db.Uuid
+  run          Int
+  variants     Json
+  traffic      Int
+  conditions   Json
+  startedAt    DateTime
+  endedAt      DateTime
+  experiment   Experiment @relation(fields: [experimentId], references: [id], onDelete: Cascade)
+
+  @@id([experimentId, run])
 }
 
 /// Daily rollup for the trend chart: unique visitors per funnel, day (UTC) and step. `stepId` "*" = any step.

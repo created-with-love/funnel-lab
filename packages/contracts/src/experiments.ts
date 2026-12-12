@@ -56,8 +56,11 @@ export type CreateExperimentRequest = z.infer<typeof CreateExperimentRequest>;
 export const UpdateExperimentRequest = ExperimentSettings;
 export type UpdateExperimentRequest = z.infer<typeof UpdateExperimentRequest>;
 
-/** draft → running ⇄ paused. Groups and shares are fixed after the first start (the sample would be mixed). */
-export const ExperimentStatus = z.enum(['draft', 'running', 'paused']);
+/**
+ * draft → running ⇄ paused → ended. New groups or shares after a start begin a new run (back to draft; the earlier
+ * run's results are kept). An ended test may send all traffic to its winner (`winner`).
+ */
+export const ExperimentStatus = z.enum(['draft', 'running', 'paused', 'ended']);
 export type ExperimentStatus = z.infer<typeof ExperimentStatus>;
 
 const FunnelRef = z.object({ id: z.uuid(), name: z.string(), slug: z.string(), publishedVersion: z.number().int().nullable() });
@@ -73,6 +76,11 @@ export const ExperimentSummary = z.object({
   participants: z.number().int(),
   createdAt: z.string(),
   startedAt: z.string().nullable(),
+  /** Current run, from 1. Participants and results are of this run. */
+  run: z.number().int(),
+  /** Ended tests: the group (B–D) all traffic goes to after the first step; null: the entry funnel goes on. */
+  winner: z.string().nullable(),
+  endedAt: z.string().nullable(),
   /** The entry funnel's first step, for answer conditions (from the live version, else the draft). */
   entryStep: z.object({ id: z.string(), title: z.string(), options: z.array(z.object({ id: z.string(), label: z.string() })) }).nullable(),
 });
@@ -89,14 +97,28 @@ export const VariantResult = z.object({
   vsControl: z.object({ diff: z.number(), ci: z.tuple([z.number(), z.number()]), pValue: z.number() }).nullable(),
 });
 
+export const Results = z.object({
+  variants: z.array(VariantResult),
+  /** Sample ratio mismatch check: p < 0.001 means the split is broken and the results cannot be trusted. */
+  srmPValue: z.number(),
+  /** Visitors each group needs for the planned MDE, from the control's rate so far; null until A has a sale. */
+  neededPerVariant: z.number().int().nullable(),
+});
+export type Results = z.infer<typeof Results>;
+
 export const Experiment = ExperimentSummary.extend({
-  results: z.object({
-    variants: z.array(VariantResult),
-    /** Sample ratio mismatch check: p < 0.001 means the split is broken and the results cannot be trusted. */
-    srmPValue: z.number(),
-    /** Visitors each group needs for the planned MDE, from the control's rate so far; null until A has a sale. */
-    neededPerVariant: z.number().int().nullable(),
-  }),
+  results: Results,
+  /** Earlier runs (newest first), with the settings and results they had. */
+  history: z.array(
+    z.object({
+      run: z.number().int(),
+      startedAt: z.string(),
+      endedAt: z.string(),
+      traffic: z.number().int(),
+      variants: z.array(ExperimentVariant.extend({ funnel: FunnelRef.nullable() })),
+      results: Results,
+    }),
+  ),
 });
 export type Experiment = z.infer<typeof Experiment>;
 
@@ -106,6 +128,11 @@ export const AssignRequest = z.object({
   visitorId: z.uuid(),
   answer: z.array(z.string().max(320)).max(12).default([]),
   utm: z.record(z.string().regex(/^utm_[a-z]{1,20}$/), z.string().max(200)).default({}),
+  /**
+   * False for a visitor who did not allow analytics (visitorId is then a throwaway): never counted in a test, but still
+   * sent on to the winner of an ended test that ships it.
+   */
+  participate: z.boolean().default(true),
 });
 export type AssignRequest = z.infer<typeof AssignRequest>;
 export const Assignment = z.object({
@@ -119,6 +146,10 @@ export const Assignment = z.object({
     .nullable(),
 });
 export type Assignment = z.infer<typeof Assignment>;
+
+/** End a test. `winner`: "A" keeps the entry funnel; B–D sends everyone to that group's funnel after the first step. */
+export const EndExperimentRequest = z.object({ winner: z.string().regex(/^[A-D]$/) });
+export type EndExperimentRequest = z.infer<typeof EndExperimentRequest>;
 
 /** One day of the funnel for the trend chart, from the rollup table (not raw events). */
 export const DailyStats = z.array(

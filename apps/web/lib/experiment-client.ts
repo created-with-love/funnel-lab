@@ -84,35 +84,36 @@ export function rememberedTest(funnelId: string, stepId: string, answer: string[
 
 /**
  * After the first step: the URL to continue at if the visitor's group is another funnel, else null (stay here).
- * Only visitors who allowed analytics take part: the visitor id is what keeps their group stable.
+ * Only visitors who allowed analytics take part: the visitor id is what keeps their group stable. The others are
+ * only asked where to go (an ended test may ship its winner to everyone), under a throwaway id, and nothing is kept.
  *
  * The server decides and stores the group; the browser keeps a copy. When the server cannot answer in time (a cold
  * start) or refuses (429: many visitors behind one NAT), a returning visitor of group B goes on in B instead of
  * silently landing in A, which would mix the groups' numbers.
  */
 export async function joinTest(funnelId: string, stepId: string, answer: string[], shareAnswer: boolean): Promise<string | null> {
-  const visitorId = existingVisitorId();
-  if (!visitorId || getConsent() !== 'granted') return null;
+  const consented = getConsent() === 'granted' && existingVisitorId();
+  const visitorId = consented || crypto.randomUUID();
   let assignment: Assignment;
   try {
     const res = await fetch('/api/public/experiments/assign', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       // Only choice answers leave the browser (an email never does); the server needs them for answer conditions.
-      body: JSON.stringify({ funnelId, visitorId, answer: shareAnswer ? answer : [], utm: utm() }),
+      body: JSON.stringify({ funnelId, visitorId, answer: shareAnswer ? answer : [], utm: utm(), participate: !!consented }),
       signal: AbortSignal.timeout(ASSIGN_TIMEOUT_MS),
     });
     if (!res.ok) throw new Error(`assign answered ${res.status}`);
     assignment = (await res.json()) as Assignment;
   } catch {
     // Timeout, offline or refused: the remembered group, else the entry funnel goes on as usual (out of the test).
-    return rememberedTest(funnelId, stepId, answer);
+    return consented ? rememberedTest(funnelId, stepId, answer) : null;
   }
 
   const exp = assignment.experiment;
   // Not in a test (none running, conditions not met): forget an old group, the server is the source of truth.
   // Only choice answers are kept, like what is sent: an email typed on the first step never lands in storage.
-  remember(funnelId, exp ? { experimentId: exp.id, visitorId, next: exp.next, answer: shareAnswer ? answer : [], at: Date.now() } : null);
+  if (consented) remember(funnelId, exp ? { experimentId: exp.id, visitorId, next: exp.next, answer: shareAnswer ? answer : [], at: Date.now() } : null);
   if (!exp?.next) return null;
   // The shared first step was answered here; the other funnel's paywall may want to repeat that answer.
   saveAnswer({ id: exp.next.funnelId, version: exp.next.version }, stepId, answer);
