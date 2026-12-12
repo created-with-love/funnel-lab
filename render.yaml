@@ -1,0 +1,70 @@
+# Render Blueprint for the public demo (docs/deploy.md). Free plan: one web service that also runs the worker
+# (background workers are paid on Render), plus Key Value (Redis). Postgres lives on Neon (free, does not expire).
+services:
+  - type: web
+    name: funnel-lab-api
+    runtime: node
+    plan: free
+    region: frankfurt
+    autoDeployTrigger: commit
+    # pnpm comes via npx (no corepack). Dev dependencies are needed to build (Nest CLI, Prisma CLI) and to seed (tsx).
+    buildCommand: >-
+      npx --yes pnpm@12.21.0 install --frozen-lockfile --prod=false &&
+      npx --yes pnpm@12.21.0 turbo run build --filter=@funnel-lab/api
+    # Migrations and the idempotent demo seed run on every start, before the API accepts traffic.
+    startCommand: cd apps/api && npx prisma migrate deploy && npx tsx prisma/seed.ts && node dist/main.js
+    healthCheckPath: /healthz
+    envVars:
+      - key: NODE_VERSION
+        value: "24"
+      - key: NODE_ENV
+        value: production
+      # The worker runs inside the API process (free plan). Jobs wait in the Postgres outbox while the service sleeps.
+      - key: EMBEDDED_WORKER
+        value: "true"
+      # Client → Vercel rewrite → Render load balancer → API. Check after the first deploy: GET /v1/ops/client-ip.
+      - key: TRUST_PROXY_HOPS
+        value: "2"
+      # The embedded worker has its own pool of this size too (webhooks: 4 jobs × up to 2 connections + relay + rollup).
+      - key: DATABASE_POOL_SIZE
+        value: "10"
+      # Neon Free: 100 CU-hours a month (≈ 400 h at 0.25 CU). The relay polling keeps the database awake while this
+      # service is awake; a slower poll does not change that, but it halves the queries. Never add an uptime pinger.
+      - key: OUTBOX_POLL_MS
+        value: "2000"
+      - key: EMAIL_SIGN_IN
+        value: "false"
+      - key: FAKE_PROVIDER_CHAOS
+        value: "false"
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: funnel-lab-redis
+          property: connectionString
+      # Neon's direct (not "-pooler") connection string, with ?sslmode=require.
+      - key: DATABASE_URL
+        sync: false
+      # The Vercel URL, e.g. https://funnel-lab.vercel.app (links in emails, checkout return URLs, revalidation).
+      - key: APP_URL
+        sync: false
+      # This service's own URL + /v1/webhooks/fake, e.g. https://funnel-lab-api.onrender.com/v1/webhooks/fake
+      - key: FAKE_PROVIDER_WEBHOOK_URL
+        sync: false
+      - key: FAKE_PROVIDER_SECRET
+        generateValue: true
+      - key: OPS_TOKEN
+        generateValue: true
+      # Copy this value to the Vercel project as REVALIDATE_SECRET.
+      - key: REVALIDATE_SECRET
+        generateValue: true
+      # Copy this value to the Vercel project as EDGE_PROXY_SECRET: only requests through the web app are accepted.
+      - key: EDGE_PROXY_SECRET
+        generateValue: true
+
+  - type: keyvalue
+    name: funnel-lab-redis
+    plan: free
+    region: frankfurt
+    # BullMQ must never lose job keys to memory pressure; cache keys always carry a TTL instead.
+    maxmemoryPolicy: noeviction
+    ipAllowList: [] # reachable only from services in this Render workspace

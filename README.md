@@ -3,8 +3,9 @@
 Build subscription quiz funnels, take payments in a sandbox and run A/B tests with honest statistics.
 A full-stack portfolio project: **Next.js 16 · NestJS 12 · PostgreSQL · Redis · BullMQ · Prisma · zod**.
 
-> **Status: week 4 of 4, in progress.** Funnels, payments in a sandbox, A/B tests, end-to-end traces and a load test
-> are done. Next: a public demo deploy.
+> **Status: week 4 of 4.** Funnels, payments in a sandbox, A/B tests, end-to-end traces and a load test are done.
+> The public demo (Vercel + Render + Neon, free tiers) is described in code and checked in production mode:
+> [docs/deploy.md](docs/deploy.md).
 >
 > 📐 **How it all works and why: [docs/architecture.md](docs/architecture.md)** · plan: [docs/SPEC.md](docs/SPEC.md)
 
@@ -119,7 +120,7 @@ docs/               architecture, spec and architecture decision records
 
 ## Quality
 
-- **120 tests**: unit tests for the funnel graph rules, request contracts and the A/B statistics (checked against tables); API integration tests against a **real Postgres and Redis**
+- **123 tests**: unit tests for the funnel graph rules, request contracts and the A/B statistics (checked against tables); API integration tests against a **real Postgres and Redis**
   (single-use magic links, CSRF, forged cookies, workspace isolation, roles, optimistic locking, concurrent publishing,
   cache hit/miss/invalidation, fail-open and fail-fast, self-healing of corrupted cache entries, outbox atomicity, event validation (per event, no emails in props) and deduplication, version pinning (including a version requested before it was published), step stats, Next.js revalidation,
   deduplication and poison rows, the worker running a job, rate limits, and payments: idempotent checkout, signed webhooks, duplicates,
@@ -177,4 +178,4 @@ pnpm build
 | ✅ 1½ | Redis cache, BullMQ + transactional outbox, worker process, rate limits in Redis, security headers |
 | ✅ 2 | Public funnel renderer (ISR + prefetch of the next steps), version pinning, event ingestion, consent, CSP, Lighthouse budgets, step stats |
 | ✅ 3 | Payments (FakeProvider, Paddle adapter when a sandbox is available), idempotent checkout, webhook inbox with retries, subscription state machine, runbook |
-| ◐ 4 | ✅ A/B tests, rollup, dashboard with z-test and SRM check, OpenTelemetry, k6 · next: demo deploy |
+| ◐ 4 | ✅ A/B tests, rollup, dashboard with z-test and SRM check, OpenTelemetry, k6, deploy config (Vercel + Render + Neon) · next: going live |

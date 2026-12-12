@@ -36,9 +36,23 @@ const Env = z
     FAKE_PROVIDER_WEBHOOK_URL: z.url().optional(),
     /** Chaos mode: every webhook is delivered twice, with random delays, so events arrive duplicated and out of order. */
     FAKE_PROVIDER_CHAOS: z.stringbool().default(false),
+    /**
+     * Off on the public demo until an email provider is configured: the sign-in form then says so (503) instead of
+     * promising a link that never arrives. Reviewers use the read-only demo workspace.
+     */
+    EMAIL_SIGN_IN: z.stringbool().default(true),
+    /**
+     * Shared with the web app, which stamps it on every request it proxies. When set, requests without it are refused
+     * (except health checks and signed webhooks): the API's own URL is public, and a direct call could otherwise forge
+     * X-Forwarded-For and dodge the per-IP rate limits. Required in production.
+     */
+    EDGE_PROXY_SECRET: z.preprocess((v) => (v === '' ? undefined : v), z.string().min(24, 'Use at least 24 random characters').optional()),
   })
   .superRefine((env, ctx) => {
     // 0 is wrong behind a CDN (every visitor shares one bucket), too many lets clients spoof their IP: no safe guess.
+    if (env.NODE_ENV === 'production' && !env.EDGE_PROXY_SECRET) {
+      ctx.addIssue({ code: 'custom', path: ['EDGE_PROXY_SECRET'], message: 'Required in production (the same value as in the web app)' });
+    }
     if (env.NODE_ENV === 'production' && env.TRUST_PROXY_HOPS === undefined) {
       ctx.addIssue({ code: 'custom', path: ['TRUST_PROXY_HOPS'], message: 'Required in production' });
     }

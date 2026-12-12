@@ -2,11 +2,12 @@ import 'server-only';
 import type { PublicFunnel, Step } from '@funnel-lab/contracts';
 import { funnelTag, nextStepId } from '@funnel-lab/contracts';
 import { notFound } from 'next/navigation';
+import { edgeHeaders } from './edge-secret';
 
 const API_URL = process.env['API_URL'] ?? 'http://localhost:4000';
 
 async function load(path: string, init: RequestInit): Promise<PublicFunnel> {
-  const res = await fetch(`${API_URL}/v1/public/funnels/${path}`, init);
+  const res = await fetch(`${API_URL}/v1/public/funnels/${path}`, { ...init, headers: edgeHeaders() });
   if (res.status === 404 || res.status === 400) notFound();
   if (!res.ok) throw new Error(`Funnel API answered ${res.status}`); // ISR keeps serving the last good page
   return (await res.json()) as PublicFunnel;

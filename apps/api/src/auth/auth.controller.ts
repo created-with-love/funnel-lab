@@ -1,4 +1,4 @@
-import { Body, Controller, Get, HttpCode, Inject, Post, Req, Res } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Inject, Post, Req, Res, ServiceUnavailableException } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import { MagicLinkRequest, MagicLinkVerify, type Me } from '@funnel-lab/contracts';
 import type { Response } from 'express';
@@ -20,6 +20,9 @@ export class AuthController {
   @Post('auth/magic-link')
   @HttpCode(202)
   async requestLink(@Body(new ZodPipe(MagicLinkRequest)) body: MagicLinkRequest) {
+    if (!this.env.EMAIL_SIGN_IN) {
+      throw new ServiceUnavailableException('Email sign-in is not available on this demo yet. Use the read-only demo below.');
+    }
     const { link } = await this.auth.requestMagicLink(body.email);
     // Until email delivery exists, development and test hand the link back so the flow is testable.
     // NODE_ENV has no default (config/env.ts), so this cannot switch on by accident in a deploy.

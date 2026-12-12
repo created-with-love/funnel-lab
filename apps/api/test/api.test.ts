@@ -105,9 +105,9 @@ describe('auth', () => {
   });
 
   it('does not hand out sign-in links outside development and test', async () => {
-    const prod = await createTestApp({ NODE_ENV: 'production', TRUST_PROXY_HOPS: '1', FAKE_PROVIDER_SECRET: 'prod-fake-provider-secret-0123456789', FAKE_PROVIDER_WEBHOOK_URL: 'https://api.example.com/v1/webhooks/fake' });
+    const prod = await createTestApp({ NODE_ENV: 'production', TRUST_PROXY_HOPS: '1', FAKE_PROVIDER_SECRET: 'prod-fake-provider-secret-0123456789', FAKE_PROVIDER_WEBHOOK_URL: 'https://api.example.com/v1/webhooks/fake', EDGE_PROXY_SECRET: 'prod-edge-proxy-secret-0123456789' });
     try {
-      const res = await prod.http().post('/v1/auth/magic-link').set('Origin', ORIGIN).send({ email: 'ann@example.com' }).expect(202);
+      const res = await prod.http().post('/v1/auth/magic-link').set('Origin', ORIGIN).set('x-edge-proxy-secret', 'prod-edge-proxy-secret-0123456789').send({ email: 'ann@example.com' }).expect(202);
       expect(res.body).toEqual({ sent: true });
     } finally {
       await prod.app.close();
@@ -119,12 +119,14 @@ describe('configuration', () => {
   it('requires NODE_ENV explicitly, and TRUST_PROXY_HOPS and the webhook secret in production', () => {
     const base = { DATABASE_URL: 'postgresql://localhost/x', REDIS_URL: 'redis://localhost:6379', APP_URL: ORIGIN };
     expect(() => loadEnv({ ...base, NODE_ENV: undefined })).toThrow(/NODE_ENV/);
-    expect(() => loadEnv({ ...base, NODE_ENV: 'production', TRUST_PROXY_HOPS: undefined, FAKE_PROVIDER_SECRET: 'prod-fake-provider-secret-0123456789', FAKE_PROVIDER_WEBHOOK_URL: 'https://api.example.com/v1/webhooks/fake' })).toThrow(/TRUST_PROXY_HOPS/);
+    expect(() => loadEnv({ ...base, NODE_ENV: 'production', TRUST_PROXY_HOPS: undefined, FAKE_PROVIDER_SECRET: 'prod-fake-provider-secret-0123456789', FAKE_PROVIDER_WEBHOOK_URL: 'https://api.example.com/v1/webhooks/fake', EDGE_PROXY_SECRET: 'prod-edge-proxy-secret-0123456789' })).toThrow(/TRUST_PROXY_HOPS/);
     // The dev default is public (it is in the source): in production it would let anyone forge "payment succeeded".
-    expect(() => loadEnv({ ...base, NODE_ENV: 'production', TRUST_PROXY_HOPS: '1', FAKE_PROVIDER_SECRET: undefined, FAKE_PROVIDER_WEBHOOK_URL: 'https://api.example.com/v1/webhooks/fake' })).toThrow(/FAKE_PROVIDER_SECRET/);
+    expect(() => loadEnv({ ...base, NODE_ENV: 'production', TRUST_PROXY_HOPS: '1', FAKE_PROVIDER_SECRET: undefined, FAKE_PROVIDER_WEBHOOK_URL: 'https://api.example.com/v1/webhooks/fake', EDGE_PROXY_SECRET: 'prod-edge-proxy-secret-0123456789' })).toThrow(/FAKE_PROVIDER_SECRET/);
     // The worker is a separate process in production: "localhost" would deliver webhooks to nowhere.
-    expect(() => loadEnv({ ...base, NODE_ENV: 'production', TRUST_PROXY_HOPS: '1', FAKE_PROVIDER_SECRET: 'prod-fake-provider-secret-0123456789', FAKE_PROVIDER_WEBHOOK_URL: undefined })).toThrow(/FAKE_PROVIDER_WEBHOOK_URL/);
-    expect(loadEnv({ ...base, NODE_ENV: 'production', TRUST_PROXY_HOPS: '1', FAKE_PROVIDER_SECRET: 'prod-fake-provider-secret-0123456789', FAKE_PROVIDER_WEBHOOK_URL: 'https://api.example.com/v1/webhooks/fake' }).TRUST_PROXY_HOPS).toBe(1);
+    expect(() => loadEnv({ ...base, NODE_ENV: 'production', TRUST_PROXY_HOPS: '1', FAKE_PROVIDER_SECRET: 'prod-fake-provider-secret-0123456789', FAKE_PROVIDER_WEBHOOK_URL: undefined, EDGE_PROXY_SECRET: 'prod-edge-proxy-secret-0123456789' })).toThrow(/FAKE_PROVIDER_WEBHOOK_URL/);
+    expect(loadEnv({ ...base, NODE_ENV: 'production', TRUST_PROXY_HOPS: '1', FAKE_PROVIDER_SECRET: 'prod-fake-provider-secret-0123456789', FAKE_PROVIDER_WEBHOOK_URL: 'https://api.example.com/v1/webhooks/fake', EDGE_PROXY_SECRET: 'prod-edge-proxy-secret-0123456789' }).TRUST_PROXY_HOPS).toBe(1);
+    // Without it the API's public URL would accept forged X-Forwarded-For and per-IP limits could be dodged.
+    expect(() => loadEnv({ ...base, NODE_ENV: 'production', TRUST_PROXY_HOPS: '2', FAKE_PROVIDER_SECRET: 'prod-fake-provider-secret-0123456789', FAKE_PROVIDER_WEBHOOK_URL: 'https://api.example.com/v1/webhooks/fake' })).toThrow(/EDGE_PROXY_SECRET/);
     expect(loadEnv({ ...base, NODE_ENV: 'development', TRUST_PROXY_HOPS: undefined }).TRUST_PROXY_HOPS).toBe(0);
   });
 });

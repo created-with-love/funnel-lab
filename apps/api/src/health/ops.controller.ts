@@ -1,4 +1,5 @@
-import { Controller, Get, HttpCode, NotFoundException, Param, ParseUUIDPipe, Post, Query, UseGuards } from '@nestjs/common';
+import { Controller, Get, HttpCode, NotFoundException, Param, ParseUUIDPipe, Post, Query, Req, UseGuards } from '@nestjs/common';
+import type { Request } from 'express';
 import { z } from 'zod';
 import { Public, SkipOriginCheck } from '../common/http';
 import { OpsTokenGuard } from '../common/ops-token.guard';
@@ -23,6 +24,15 @@ export class OpsController {
     private readonly prisma: PrismaService,
     private readonly outbox: OutboxService,
   ) {}
+
+  /**
+   * Deploy check for TRUST_PROXY_HOPS: the address rate limits key on. It must be your own public IP, not the
+   * address of Vercel or Render's load balancer (too few hops), and a forged X-Forwarded-For must not change it (too many).
+   */
+  @Get('client-ip')
+  clientIp(@Req() req: Request) {
+    return { ip: req.ip, forwardedFor: req.headers['x-forwarded-for'] ?? null };
+  }
 
   @Get('queues')
   async queuesStatus() {

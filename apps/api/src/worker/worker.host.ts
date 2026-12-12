@@ -51,13 +51,22 @@ export class WorkerHost implements OnApplicationBootstrap, OnApplicationShutdown
       return worker;
     });
 
-    // Repeatable job: upsert is idempotent, so every worker process can call it on start.
-    await this.queues
-      .get('maintenance')
-      .upsertJobScheduler('outbox-cleanup', { every: 3600_000 }, { name: 'outbox.cleanup', data: {} });
-    await this.queues.get('maintenance').upsertJobScheduler('webhook-sweep', { every: 300_000 }, { name: 'webhook.sweep', data: {} });
-    await this.queues.get('maintenance').upsertJobScheduler('analytics-rollup', { every: 60_000 }, { name: 'analytics.rollup', data: {} });
+    await this.registerSchedules();
+    // Schedules live in Redis. If Redis loses its data (a restart without persistence, as on the free demo), they
+    // would be gone until the next deploy; re-registering is idempotent, so just do it every 10 minutes.
+    this.scheduleTimer = setInterval(() => void this.registerSchedules().catch(() => undefined), 600_000);
+    this.scheduleTimer.unref();
     this.logger.log(`Consuming ${QUEUES.join(', ')}`);
+  }
+
+  private scheduleTimer?: NodeJS.Timeout;
+
+  /** Repeatable jobs: upsert is idempotent, so every worker process can call it, at start and periodically. */
+  private async registerSchedules() {
+    const maintenance = this.queues.get('maintenance');
+    await maintenance.upsertJobScheduler('outbox-cleanup', { every: 3600_000 }, { name: 'outbox.cleanup', data: {} });
+    await maintenance.upsertJobScheduler('webhook-sweep', { every: 300_000 }, { name: 'webhook.sweep', data: {} });
+    await maintenance.upsertJobScheduler('analytics-rollup', { every: 60_000 }, { name: 'analytics.rollup', data: {} });
   }
 
   /**
@@ -66,6 +75,7 @@ export class WorkerHost implements OnApplicationBootstrap, OnApplicationShutdown
    * stalled and another worker runs it again (handlers are idempotent).
    */
   async onApplicationShutdown() {
+    clearInterval(this.scheduleTimer);
     let timer: NodeJS.Timeout | undefined;
     const timeout = new Promise<'timeout'>((resolve) => (timer = setTimeout(resolve, SHUTDOWN_GRACE_MS, 'timeout')));
     const closed = Promise.all(this.workers.map((w) => w.close())).then(() => 'closed' as const);
