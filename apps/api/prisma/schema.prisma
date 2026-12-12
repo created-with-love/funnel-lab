@@ -213,6 +213,9 @@ model Subscription {
   currentPeriodEnd  DateTime
   /// When the provider produced the state we hold. Events older than this are stale and ignored (out-of-order delivery).
   providerUpdatedAt DateTime
+  /// When it first became active (charged): at creation without a trial, else when the trial converted. Kept when it
+  /// later lapses or is canceled, so A/B results count a payment that happened. Null: never charged yet.
+  firstChargedAt    DateTime?
   createdAt         DateTime           @default(now())
   updatedAt         DateTime           @updatedAt
 
@@ -286,6 +289,13 @@ model FakeProviderSubscription {
 // ---------------------------------------------------------------------------------------------------------
 // Experiments and analytics (week 4, ADR-005 and ADR-006).
 
+/// What decides a test (contracts: ExperimentMetric).
+enum ExperimentMetric {
+  subscribed
+  paid
+  revenue
+}
+
 enum ExperimentStatus {
   draft
   running
@@ -303,12 +313,13 @@ model Experiment {
   status      ExperimentStatus @default(draft)
   /// Share of matching visitors who take part, 1–100.
   traffic     Int              @default(100)
-  /// [{ key: "A", funnelId: <entry>, weight: 50 }, { key: "B", funnelId: …, weight: 50 }]. Frozen after the first start.
+  /// [{ key: "A", funnelId: <entry>, weight: 50 }, { key: "B", funnelId: …, weight: 50 }]. A change after a start begins a new run.
   variants    Json
   /// [{ type: "utm", param, value } | { type: "country", countries } | { type: "answer", optionIds }], all must hold.
   conditions  Json             @default("[]")
   /// Minimum detectable effect (relative) the sample size is planned for.
   mde         Float
+  metric      ExperimentMetric @default(subscribed)
   createdAt   DateTime         @default(now())
   startedAt   DateTime?
   /// Current run. New groups or shares after a start archive the run (ExperimentRun) and begin the next one.

@@ -193,6 +193,10 @@ describe('subscription lifecycle', () => {
       await processInbox();
       expect(await state()).toMatchObject({ status, access: true });
     }
+    // The first charge (trial → active) is kept through the later lapse and cancel: A/B results count it as paid.
+    const sub = await ctx.prisma.subscription.findFirstOrThrow({ where: { providerRef: subId } });
+    expect(sub.firstChargedAt).not.toBeNull();
+    expect(sub.firstChargedAt!.getTime()).toBeLessThan(sub.providerUpdatedAt.getTime());
   });
 
   it('ignores events that arrive late: an older state never overwrites a newer one', async () => {

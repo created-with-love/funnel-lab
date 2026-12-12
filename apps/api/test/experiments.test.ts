@@ -188,6 +188,47 @@ describe('experiments', () => {
     expect((await post(`${tests}/${ghost.id}/start`).set('Cookie', cookie).expect(409)).body.detail).toMatch(/options/);
   });
 
+  it('results split subscribed into trials and paid, and compare the metric chosen before the start', async () => {
+    const { cookie, funnelId, challengerId, tests, settings } = await twoFunnels();
+    const as = (req: ReturnType<typeof post>) => req.set('Cookie', cookie);
+    const exp = (await as(post(tests)).send(settings({ metric: 'paid' })).expect(201)).body;
+    expect(exp.metric).toBe('paid');
+    await as(post(`${tests}/${exp.id}/start`)).expect(200);
+    const customer = await ctx.prisma.customer.create({ data: { provider: 'fake', providerRef: randomUUID(), email: 'c@example.com' } });
+    // A buyer in a group: plan "weekly" is charged at once (699); "monthly" has a 7-day trial (1999 once active).
+    const buy = async (variant: 'A' | 'B', planId: string, sub: 'trialing' | 'active' | 'canceled' | null, charged = sub === 'active') => {
+      const visitorId = randomUUID();
+      await ctx.prisma.assignment.create({ data: { experimentId: exp.id, visitorId, variant, assignedAt: new Date(Date.now() - 60_000) } });
+      if (!planId) return;
+      const checkout = await ctx.prisma.checkout.create({
+        data: { id: randomUUID(), funnelId: variant === 'A' ? funnelId : challengerId, version: 1, planId, email: 'c@example.com', visitorId, provider: 'fake', providerRef: randomUUID(), url: 'https://x', status: 'completed' },
+      });
+      if (sub) {
+        await ctx.prisma.subscription.create({
+          data: { provider: 'fake', providerRef: randomUUID(), customerId: customer.id, checkoutId: checkout.id, planId, status: sub, currentPeriodEnd: new Date(), providerUpdatedAt: new Date(), firstChargedAt: charged ? new Date(Date.now() - 1000) : null },
+        });
+      }
+    };
+    await buy('A', 'weekly', 'active');
+    await buy('A', 'monthly', 'trialing'); // subscribed, not paid yet
+    await buy('A', '', null);
+    await buy('B', 'monthly', 'active'); // trial turned active: paid 1999
+    await buy('B', 'yearly', 'canceled', true); // paid once, canceled since: still paid
+    await buy('B', '', null);
+
+    const { results } = (await as(ctx.http().get(`${tests}/${exp.id}`)).expect(200)).body;
+    expect(results.currency).toBe('USD');
+    expect(results.variants.map((v: object) => v)).toEqual([
+      expect.objectContaining({ key: 'A', visitors: 3, purchases: 2, trials: 1, paid: 1, revenue: 699, vsControl: null }),
+      expect.objectContaining({ key: 'B', visitors: 3, purchases: 2, trials: 2, paid: 2, revenue: 1999 + 7999 }),
+    ]);
+    // On "paid": a rate, 1/3 vs 2/3.
+    expect(results.variants[1].vsControl.diff).toBeCloseTo(1 / 3, 5);
+    // The metric is fixed once the test has started (new groups begin a new run, where it may change).
+    await as(post(`${tests}/${exp.id}/pause`)).expect(200);
+    await as(ctx.http().patch(`${tests}/${exp.id}`).set('Origin', ORIGIN)).send(settings({ metric: 'revenue' })).expect(409);
+  });
+
   it('ending: keep A stops the test; ship B sends everyone to B uncounted and guards the entry funnel', async () => {
     const { cookie, funnelId, challengerId, tests, settings } = await twoFunnels();
     const as = (req: ReturnType<typeof post>) => req.set('Cookie', cookie);

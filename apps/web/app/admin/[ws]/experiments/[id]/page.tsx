@@ -1,24 +1,25 @@
 'use client';
 
-import { UpdateExperimentRequest, type Experiment, type ExperimentCondition, type ExperimentVariant } from '@funnel-lab/contracts';
+import { UpdateExperimentRequest, type Experiment, type ExperimentCondition, type ExperimentMetric, type ExperimentVariant } from '@funnel-lab/contracts';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 import { useEffect, useState, type FormEvent } from 'react';
 import { AdminHeader } from '@/components/admin-header';
 import { NumberInput } from '@/components/number-input';
-import { audienceText, GroupTag, Results, SplitBar, StatusLabel } from '@/components/experiments/parts';
+import { audienceText, GroupTag, METRIC_TEXT, Results, SplitBar, StatusLabel } from '@/components/experiments/parts';
 import { api, ApiError } from '@/lib/api';
 import { isUuid, keys, useExperiment, useFunnels, useWorkspace } from '@/lib/queries';
 
 const UTM_TAGS = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term'];
-type Form = { name: string; traffic: number; variants: ExperimentVariant[]; conditions: ExperimentCondition[] };
+type Form = { name: string; traffic: number; variants: ExperimentVariant[]; conditions: ExperimentCondition[]; metric: ExperimentMetric };
 
 const toForm = (e: Experiment): Form => ({
   name: e.name,
   traffic: e.traffic,
   variants: e.variants.map(({ key, funnelId, weight }) => ({ key, funnelId, weight })),
   conditions: e.conditions,
+  metric: e.metric,
 });
 
 /** One A/B test: its results, start / pause / delete, and its settings (traffic share, groups, conditions). */
@@ -221,6 +222,25 @@ export default function ExperimentPage() {
             <label>
               Name
               <input className="input" value={form.name} onChange={(e) => update({ name: e.target.value })} />
+            </label>
+
+            <label>
+              Primary metric
+              <select
+                className="input"
+                value={form.metric}
+                disabled={started}
+                title={started ? 'Chosen before the start: new groups begin a new run, where it can change' : undefined}
+                onChange={(e) => update({ metric: e.target.value as ExperimentMetric })}
+              >
+                {(Object.keys(METRIC_TEXT) as ExperimentMetric[]).map((m) => (
+                  <option key={m} value={m}>{METRIC_TEXT[m]}</option>
+                ))}
+              </select>
+              <span className="muted small" style={{ display: 'block', fontWeight: 400, marginTop: 4 }}>
+                What decides the test: the comparison with A and the sample size use it. Choose before the start; switching to
+                whichever metric looks best afterwards makes chance results look real.
+              </span>
             </label>
 
             <div className="stack" style={{ gap: 6 }}>

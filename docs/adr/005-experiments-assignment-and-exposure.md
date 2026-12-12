@@ -72,4 +72,5 @@ target who takes part. Copy tests are removed; one model remains.
   step continues in the winner's funnel, uncounted. A paused test keeps its participants' groups and admits nobody new.
 - **Consequences:** one extra request on the entry funnel's first step (`running`, while the visitor reads), and an
   `assign` round trip only when a test runs (≤ 1.5 s, else the visitor stays in the entry funnel). Purchases count in
-  any funnel of the test.
+  any funnel of the test. Each test names its primary metric (subscribed, paid or revenue per visitor) before the
+  start; revenue is compared with a bootstrap interval, the rates with the z-test.

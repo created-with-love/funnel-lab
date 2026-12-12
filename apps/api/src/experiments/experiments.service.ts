@@ -13,13 +13,15 @@ import {
   type FunnelConfig,
   type UpdateExperimentRequest,
 } from '@funnel-lab/contracts';
-import { bucket, compare, pickByWeight, sampleSizePerVariant, srm } from '@funnel-lab/stats';
+import { bucket, compare, compareRevenue, hash32, pickByWeight, revenueSampleSize, sampleSizePerVariant, srm } from '@funnel-lab/stats';
 import { z } from 'zod';
 import type { Experiment as ExperimentRow } from '../generated/prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { PublicFunnelsService } from '../public/public-funnels.service';
 
 const Variants = z.array(ExperimentVariant);
+/** Revenue is compared once each group has this many payments (see `results`). */
+const MIN_PAYERS = 5;
 const Conditions = z.array(ExperimentCondition);
 /**
  * How long the public side may serve a cached "which tests are active on this funnel". A change clears it in the API
@@ -76,7 +78,7 @@ export class ExperimentsService {
   async create(workspaceId: string, body: CreateExperimentRequest): Promise<Experiment> {
     await this.checkFunnels(workspaceId, body);
     const row = await this.prisma.experiment.create({
-      data: { funnelId: body.variants[0]!.funnelId, name: body.name, traffic: body.traffic, variants: body.variants, conditions: body.conditions, mde: body.mde },
+      data: { funnelId: body.variants[0]!.funnelId, name: body.name, traffic: body.traffic, variants: body.variants, conditions: body.conditions, mde: body.mde, metric: body.metric },
     });
     return this.detail(workspaceId, row);
   }
@@ -87,7 +89,7 @@ export class ExperimentsService {
     if (current.status === 'running') throw new ConflictException('Pause the test to edit it');
     if (current.status === 'ended') throw new ConflictException('The test has ended: its settings are final');
     await this.checkFunnels(workspaceId, body);
-    const data = { funnelId: body.variants[0]!.funnelId, name: body.name, traffic: body.traffic, variants: body.variants, conditions: body.conditions, mde: body.mde };
+    const data = { funnelId: body.variants[0]!.funnelId, name: body.name, traffic: body.traffic, variants: body.variants, conditions: body.conditions, mde: body.mde, metric: body.metric };
     // New groups or shares after a start: the old participants were split the old way, so mixing them in would bias
     // the comparison. A new run begins instead (a draft again); the old run's settings are archived with its results.
     await this.prisma.$transaction(async (tx) => {
@@ -97,6 +99,10 @@ export class ExperimentsService {
       if (fresh.status === 'ended') throw new ConflictException('The test has ended: its settings are final');
       const regrouped = JSON.stringify(Variants.parse(fresh.variants)) !== JSON.stringify(body.variants);
       const restart = regrouped && fresh.startedAt !== null;
+      // Switching to whichever metric looks best after the start makes chance results look real: a new run only.
+      if (fresh.startedAt !== null && !restart && body.metric !== fresh.metric) {
+        throw new ConflictException('The metric is chosen before the start: change the groups to begin a new run, or create a new test');
+      }
       if (restart) {
         await tx.experimentRun.create({
           data: { experimentId: id, run: fresh.run, variants: fresh.variants as object, traffic: fresh.traffic, conditions: fresh.conditions as object, startedAt: fresh.startedAt!, endedAt: new Date() },
@@ -350,6 +356,7 @@ export class ExperimentsService {
       variants: Variants.parse(row.variants).map((v) => ({ ...v, funnel: funnels.get(v.funnelId) ?? null })),
       conditions: Conditions.parse(row.conditions),
       mde: row.mde,
+      metric: row.metric,
       participants,
       createdAt: row.createdAt.toISOString(),
       startedAt: row.startedAt?.toISOString() ?? null,
@@ -379,7 +386,7 @@ export class ExperimentsService {
    */
   private async detail(workspaceId: string, row: ExperimentRow): Promise<Experiment> {
     const funnels = await this.funnels(workspaceId);
-    const results = await this.results(row.id, row.run, Variants.parse(row.variants), row.mde, row.status === 'ended' ? row.endedAt : null);
+    const results = await this.results(row, row.run, Variants.parse(row.variants), row.status === 'ended' ? row.endedAt : null);
     const runs = await this.prisma.experimentRun.findMany({ where: { experimentId: row.id }, orderBy: { run: 'desc' } });
     const history = await Promise.all(
       runs.map(async (r) => {
@@ -390,7 +397,7 @@ export class ExperimentsService {
           endedAt: r.endedAt.toISOString(),
           traffic: r.traffic,
           variants: variants.map((v) => ({ ...v, funnel: funnels.get(v.funnelId) ?? null })),
-          results: await this.results(row.id, r.run, variants, row.mde, r.endedAt),
+          results: await this.results(row, r.run, variants, r.endedAt),
         };
       }),
     );
@@ -399,38 +406,109 @@ export class ExperimentsService {
   }
 
   /**
-   * One run's numbers per group: assigned visitors, and how many of them later started / completed a checkout in any
-   * funnel of the run. Purchases are provider-confirmed checkouts (webhooks), the same number as in the funnel stats.
+   * One run's numbers per group: assigned visitors; how many of them later started a checkout in any funnel of the
+   * run; and their first completed checkout: subscribed (provider-confirmed, the same number as in the funnel stats),
+   * with a trial or not, charged or not, and its plan's price. There is no payment history yet, so "paid" means a plan
+   * without a trial (charged at checkout) or a trial that turned active (`firstChargedAt`, before `until`; a later
+   * cancel does not undo it), and revenue is that first payment.
    * Checkouts after `until` (the run's or the test's end) do not count: once a winner ships, group A's visitors buy in
    * the winner's funnel, and a later run's purchases belong to that run.
    */
-  private async results(experimentId: string, run: number, variants: ExperimentVariant[], mde: number, until: Date | null): Promise<Experiment['results']> {
+  private async results(row: ExperimentRow, run: number, variants: ExperimentVariant[], until: Date | null): Promise<Experiment['results']> {
     const funnelIds = variants.map((v) => v.funnelId);
     const end = until?.toISOString() ?? 'infinity';
-    const counts = await this.prisma.$queryRaw<{ variant: string; visitors: number; starts: number; purchases: number }[]>`
-      SELECT a.variant,
-             COUNT(*)::int AS visitors,
-             COUNT(*) FILTER (WHERE EXISTS (
-               SELECT 1 FROM "Checkout" c
-               WHERE c."visitorId" = a."visitorId" AND c."funnelId" = ANY(${funnelIds}::uuid[]) AND c."createdAt" >= a."assignedAt"
-                 AND c."createdAt" < (${end}::timestamptz AT TIME ZONE 'UTC')))::int AS starts,
-             COUNT(*) FILTER (WHERE EXISTS (
-               SELECT 1 FROM "Checkout" c
-               WHERE c."visitorId" = a."visitorId" AND c."funnelId" = ANY(${funnelIds}::uuid[]) AND c."createdAt" >= a."assignedAt"
-                 AND c."createdAt" < (${end}::timestamptz AT TIME ZONE 'UTC') AND c.status = 'completed'))::int AS purchases
-      FROM "Assignment" a
-      WHERE a."experimentId" = ${experimentId}::uuid AND a.run = ${run}
-      GROUP BY a.variant`;
+    const [counts, purchases] = await Promise.all([
+      this.prisma.$queryRaw<{ variant: string; visitors: number; starts: number }[]>`
+        SELECT a.variant,
+               COUNT(*)::int AS visitors,
+               COUNT(*) FILTER (WHERE EXISTS (
+                 SELECT 1 FROM "Checkout" c
+                 WHERE c."visitorId" = a."visitorId" AND c."funnelId" = ANY(${funnelIds}::uuid[]) AND c."createdAt" >= a."assignedAt"
+                   AND c."createdAt" < (${end}::timestamptz AT TIME ZONE 'UTC')))::int AS starts
+        FROM "Assignment" a
+        WHERE a."experimentId" = ${row.id}::uuid AND a.run = ${run}
+        GROUP BY a.variant`,
+      // Each participant's first completed checkout, grouped by what was bought: a few rows, however many visitors.
+      this.prisma.$queryRaw<{ variant: string; funnelId: string; version: number; planId: string; converted: boolean; n: number }[]>`
+        SELECT a.variant, c."funnelId", c.version, c."planId",
+               COALESCE(s."firstChargedAt" < (${end}::timestamptz AT TIME ZONE 'UTC'), false) AS converted, COUNT(*)::int AS n
+        FROM "Assignment" a
+        JOIN LATERAL (
+          SELECT c.id, c."funnelId", c.version, c."planId" FROM "Checkout" c
+          WHERE c."visitorId" = a."visitorId" AND c."funnelId" = ANY(${funnelIds}::uuid[]) AND c."createdAt" >= a."assignedAt"
+            AND c."createdAt" < (${end}::timestamptz AT TIME ZONE 'UTC') AND c.status = 'completed'
+          ORDER BY c."createdAt" LIMIT 1
+        ) c ON true
+        LEFT JOIN "Subscription" s ON s."checkoutId" = c.id
+        WHERE a."experimentId" = ${row.id}::uuid AND a.run = ${run}
+        GROUP BY 1, 2, 3, 4, 5`,
+    ]);
+
+    // The plan of each purchase, from the funnel version it was bought in (cached, immutable).
+    const plans = new Map<string, { priceCents: number; currency: string; trialDays: number } | null>();
+    for (const p of purchases) {
+      const k = `${p.funnelId}:${p.version}:${p.planId}`;
+      if (plans.has(k)) continue;
+      const { value: config } = await this.publicFunnels.versionConfig(p.funnelId, p.version);
+      const plan = config?.steps.flatMap((st) => (st.type === 'paywall' ? st.plans : [])).find((pl) => pl.id === p.planId);
+      plans.set(k, plan ?? null);
+    }
+    const currencies = new Set<string>();
+
     const arms = variants.map((v) => {
       const c = counts.find((r) => r.variant === v.key);
-      return { key: v.key, weight: v.weight, visitors: c?.visitors ?? 0, checkoutStarts: c?.starts ?? 0, purchases: c?.purchases ?? 0 };
+      let bought = 0;
+      let trials = 0;
+      let paid = 0;
+      const values: number[] = []; // revenue of each paying participant, for the bootstrap
+      for (const p of purchases.filter((r) => r.variant === v.key)) {
+        const plan = plans.get(`${p.funnelId}:${p.version}:${p.planId}`);
+        bought += p.n;
+        if (!plan) continue; // a plan the version does not have: subscribed, but trial and price unknown
+        const trial = plan.trialDays > 0;
+        if (trial) trials += p.n;
+        if (!trial || p.converted) {
+          paid += p.n;
+          currencies.add(plan.currency);
+          for (let i = 0; i < p.n; i++) values.push(plan.priceCents);
+        }
+      }
+      return {
+        key: v.key,
+        weight: v.weight,
+        visitors: c?.visitors ?? 0,
+        checkoutStarts: c?.starts ?? 0,
+        purchases: bought,
+        trials,
+        paid,
+        values,
+      };
     });
+    const mixed = currencies.size > 1;
+    const currency = currencies.size === 1 ? [...currencies][0]! : null;
     const control = arms[0]!;
-    const toArm = (a: (typeof arms)[number]) => ({ visitors: a.visitors, conversions: a.purchases });
-    const baseline = control.visitors > 0 ? control.purchases / control.visitors : 0;
-    const needed = sampleSizePerVariant(baseline, mde);
+    const sample = (a: (typeof arms)[number]) => ({ n: a.visitors, values: a.values });
+    const count = (a: (typeof arms)[number]) => (row.metric === 'paid' ? a.paid : a.purchases);
+    const vsControl = (a: (typeof arms)[number]) => {
+      if (row.metric === 'revenue') {
+        // A few payments per group first: with none on one side, its uncertainty is missing and the bootstrap is
+        // overconfident. Seeded per test and run: the interval does not move on a page refresh.
+        if (mixed || control.values.length < MIN_PAYERS || a.values.length < MIN_PAYERS) return null;
+        return compareRevenue(sample(control), sample(a), { seed: hash32(`${row.id}:${run}:${a.key}`) });
+      }
+      return compare({ visitors: control.visitors, conversions: count(control) }, { visitors: a.visitors, conversions: count(a) });
+    };
+    const needed =
+      row.metric === 'revenue'
+        ? mixed ? Infinity : revenueSampleSize(sample(control), row.mde)
+        : sampleSizePerVariant(control.visitors > 0 ? count(control) / control.visitors : 0, row.mde);
     return {
-      variants: arms.map((a, i) => ({ ...a, vsControl: i === 0 ? null : compare(toArm(control), toArm(a)) })),
+      variants: arms.map(({ values, ...a }, i) => ({
+        ...a,
+        revenue: mixed ? null : values.reduce((sum, x) => sum + x, 0),
+        vsControl: i === 0 ? null : vsControl(arms[i]!),
+      })),
+      currency,
       srmPValue: srm(arms.map((a) => a.visitors), arms.map((a) => a.weight)).pValue,
       neededPerVariant: Number.isFinite(needed) ? needed : null,
     };

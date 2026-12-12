@@ -14,7 +14,12 @@ test.describe('test lifecycle', () => {
     await publish(page, 1);
 
     await page.getByRole('link', { name: 'Base quiz vs variant' }).click();
+    // Decided on revenue per visitor, chosen before the start.
+    await page.getByLabel('Primary metric').selectOption('revenue');
+    await page.getByRole('button', { name: 'Save settings' }).click();
+    await expect(page.getByRole('main').getByRole('status')).toHaveText('Saved');
     await page.getByRole('button', { name: '▶ Start test' }).click();
+    await expect(page.getByText(/Compared on revenue per visitor/)).toBeVisible();
     await expect(page.getByText('Running', { exact: true })).toBeVisible();
 
     // End it and ship the variant: every visitor now continues in the copy after the first step.

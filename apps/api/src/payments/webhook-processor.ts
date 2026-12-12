@@ -84,8 +84,8 @@ export class WebhookProcessor {
   private async apply(tx: Prisma.TransactionClient, snap: SubscriptionSnapshot): Promise<Outcome> {
     const provider = this.provider.name;
     // Lock our copy: two events for one subscription are applied one after the other, never interleaved.
-    const [current] = await tx.$queryRaw<{ id: string; status: SubscriptionSnapshot['status']; providerUpdatedAt: Date }[]>`
-      SELECT id, status, "providerUpdatedAt" FROM "Subscription"
+    const [current] = await tx.$queryRaw<{ id: string; status: SubscriptionSnapshot['status']; providerUpdatedAt: Date; firstChargedAt: Date | null }[]>`
+      SELECT id, status, "providerUpdatedAt", "firstChargedAt" FROM "Subscription"
       WHERE provider = ${provider} AND "providerRef" = ${snap.ref} FOR UPDATE`;
     const checkoutId = snap.checkoutId && (await tx.checkout.count({ where: { id: snap.checkoutId } })) ? snap.checkoutId : null;
 
@@ -113,6 +113,8 @@ export class WebhookProcessor {
           status: snap.status,
           currentPeriodEnd: snap.currentPeriodEnd,
           providerUpdatedAt: snap.updatedAt,
+          // Active from the start: charged at checkout (no trial). A/B results count it as paid.
+          firstChargedAt: snap.status === 'active' ? snap.updatedAt : null,
         },
       });
       await this.completeCheckout(tx, checkoutId);
@@ -135,7 +137,14 @@ export class WebhookProcessor {
     await upsertCustomer(next);
     await tx.subscription.update({
       where: { id: current.id },
-      data: { status: next.status, planId: next.planId, currentPeriodEnd: next.currentPeriodEnd, providerUpdatedAt: next.updatedAt },
+      data: {
+        status: next.status,
+        planId: next.planId,
+        currentPeriodEnd: next.currentPeriodEnd,
+        providerUpdatedAt: next.updatedAt,
+        // The first time it is active (a trial converted): kept when it later lapses or is canceled.
+        firstChargedAt: current.firstChargedAt ?? (next.status === 'active' ? next.updatedAt : null),
+      },
     });
     await this.completeCheckout(tx, checkoutId);
     return { status: 'processed', note: `${current.status} → ${next.status}` };

@@ -31,6 +31,14 @@ export const ExperimentCondition = z.discriminatedUnion('type', [
 ]);
 export type ExperimentCondition = z.infer<typeof ExperimentCondition>;
 
+/**
+ * What decides the test: `subscribed` (completed checkouts, trials included), `paid` (charged: plans without a trial,
+ * or a trial that turned active) or `revenue` (first payment at the plan's price, per visitor). Chosen before the
+ * start: switching to whichever metric looks best afterwards inflates false positives.
+ */
+export const ExperimentMetric = z.enum(['subscribed', 'paid', 'revenue']);
+export type ExperimentMetric = z.infer<typeof ExperimentMetric>;
+
 export const ExperimentSettings = z
   .object({
     name: safeString(80).min(1, 'Enter a name'),
@@ -40,6 +48,7 @@ export const ExperimentSettings = z
     conditions: z.array(ExperimentCondition).max(5).default([]),
     /** Planned to detect this relative lift (0.2 = +20 %); sets the sample size shown before anyone may call it. */
     mde: z.number().min(0.01).max(2).default(0.2),
+    metric: ExperimentMetric.default('subscribed'),
   })
   .superRefine((e, ctx) => {
     if (e.variants.reduce((s, v) => s + v.weight, 0) !== 100) ctx.addIssue({ code: 'custom', path: ['variants'], message: 'Group shares must add up to 100 %' });
@@ -73,6 +82,7 @@ export const ExperimentSummary = z.object({
   variants: z.array(ExperimentVariant.extend({ funnel: FunnelRef.nullable() })),
   conditions: z.array(ExperimentCondition),
   mde: z.number(),
+  metric: ExperimentMetric,
   participants: z.number().int(),
   createdAt: z.string(),
   startedAt: z.string().nullable(),
@@ -92,16 +102,28 @@ export const VariantResult = z.object({
   /** Visitors assigned to this group. */
   visitors: z.number().int(),
   checkoutStarts: z.number().int(),
+  /** Completed checkouts (subscribed), trials included. */
   purchases: z.number().int(),
-  /** Against the control (A): absolute difference in purchase rate, its 95 % interval and the p-value. Null for A. */
+  /** Of the purchases, plans with a trial. */
+  trials: z.number().int(),
+  /** Charged: plans without a trial, or a trial that turned active. */
+  paid: z.number().int(),
+  /** First payments at the plan's price, in minor units of `Results.currency`; null when plans mix currencies. */
+  revenue: z.number().int().nullable(),
+  /**
+   * Against the control (A), on the test's metric: absolute difference (rate, or minor units per visitor for revenue),
+   * its 95 % interval and the p-value. Null for A.
+   */
   vsControl: z.object({ diff: z.number(), ci: z.tuple([z.number(), z.number()]), pValue: z.number() }).nullable(),
 });
 
 export const Results = z.object({
   variants: z.array(VariantResult),
+  /** The revenue's currency; null with no revenue yet or with plans in several currencies. */
+  currency: z.string().nullable(),
   /** Sample ratio mismatch check: p < 0.001 means the split is broken and the results cannot be trusted. */
   srmPValue: z.number(),
-  /** Visitors each group needs for the planned MDE, from the control's rate so far; null until A has a sale. */
+  /** Visitors each group needs for the planned MDE on the test's metric, from A so far; null until A has a sale. */
   neededPerVariant: z.number().int().nullable(),
 });
 export type Results = z.infer<typeof Results>;

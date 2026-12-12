@@ -52,7 +52,8 @@ A full-stack portfolio project: **Next.js 16 · NestJS 12 · PostgreSQL · Redis
   funnels, by share (1–99 % per group) and traffic (1–100 %), for visitors who match conditions (UTM tag, country, first
   answer). Assignment is a hash of visitor and test, stored once; new groups or shares after a start begin a new run (earlier runs kept); a test ends by keeping A or shipping the winner; a funnel becomes an A/B variant in one click; start, pause, edit and
   delete from a list page and a test page. Results per group: provider-confirmed
-  purchases, difference with a 95 % interval and p-value (two-proportion z-test), a **sample ratio mismatch** alarm and the
+  purchases split into trials and paid, revenue per visitor; the test's chosen metric is compared with a 95 % interval
+  and p-value (two-proportion z-test; a seeded bootstrap for revenue), a **sample ratio mismatch** alarm and the
   sample size still needed, so nobody calls a test early. The math lives in `packages/stats`, tested against statistical tables.
 - **Daily rollup** (ADR-006): a worker job recounts only the days that received events (watermark), because unique visitors
   do not add up; the editor shows a 14-day trend from it.
