@@ -32,6 +32,12 @@ export function setConsent(value: 'granted' | 'denied' | null) {
   else {
     pending.length = 0; // events collected while undecided are dropped, never sent
     document.cookie = `${VISITOR_COOKIE}=; Max-Age=0; Path=/; SameSite=Lax`;
+    // A/B groups remembered per funnel (experiment-client.ts) hold the visitor id: they go with it.
+    try {
+      for (const key of Object.keys(localStorage)) if (key.startsWith('fl_ab:')) localStorage.removeItem(key);
+    } catch {
+      /* storage blocked: nothing was stored either */
+    }
   }
   listeners.forEach((l) => l());
 }

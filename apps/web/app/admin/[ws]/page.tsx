@@ -35,7 +35,10 @@ export default function WorkspacePage() {
       void queryClient.invalidateQueries({ queryKey: keys.funnels(ws) });
       router.push(`/admin/${ws}/funnels/${funnel.id}`);
     },
-    onError: (err) => setError(err instanceof ApiError && err.status === 409 ? 'A funnel with this name already exists' : err.message),
+    // The database's unique key is the URL slug (names are checked above): a 409 means the address is taken,
+    // e.g. by a funnel created in another tab since the list loaded.
+    onError: (err, body) =>
+      setError(err instanceof ApiError && err.status === 409 ? `The address /${body.slug} is already taken by another funnel: try a different name` : err.message),
   });
 
   function submit(e: FormEvent) {

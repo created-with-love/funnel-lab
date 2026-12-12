@@ -3,6 +3,7 @@ import { Throttle } from '@nestjs/throttler';
 import { AssignRequest, CreateExperimentRequest, UpdateExperimentRequest } from '@funnel-lab/contracts';
 import { CurrentWorkspace, Public, type WorkspaceContext } from '../common/http';
 import { ZodPipe } from '../common/zod.pipe';
+import { VISITOR_LIMIT_PER_MINUTE } from '../events/events.controller';
 import { WorkspaceGuard } from '../workspaces/workspace.guard';
 import { ExperimentsService } from './experiments.service';
 
@@ -66,10 +67,13 @@ export class AssignController {
     return this.experiments.isRunning(funnelId);
   }
 
-  /** After the first step: the visitor's group, decided once and stored. */
+  /**
+   * After the first step: the visitor's group, decided once and stored. Same limit as events: a 429 here used to push
+   * returning visitors behind one NAT out of their group (the browser now also remembers it, see experiment-client).
+   */
   @Post('assign')
   @HttpCode(200)
-  @Throttle({ default: { limit: 60, ttl: 60_000 } })
+  @Throttle({ default: { limit: VISITOR_LIMIT_PER_MINUTE, ttl: 60_000 } })
   assign(@Body(new ZodPipe(AssignRequest)) body: AssignRequest, @Headers(COUNTRY_HEADER) country?: string) {
     return this.experiments.assign(body, country && /^[A-Z]{2}$/.test(country) ? country : null);
   }

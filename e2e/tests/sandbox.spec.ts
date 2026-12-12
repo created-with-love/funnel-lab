@@ -63,4 +63,53 @@ test.describe('demo sandbox', () => {
     await expect(page.getByText('Draft', { exact: true })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Start test' })).toBeEnabled();
   });
+
+  // One sandbox for both checks: sandboxes are limited to 5 per IP per day, in tests too.
+  test('a visitor keeps their A/B group when the API cannot answer; a first-step change the test would refuse is flagged before publishing', async ({ page, browser }) => {
+    await page.goto('/admin/login');
+    await page.getByRole('button', { name: 'Try the demo: your own workspace' }).click();
+    await page.waitForURL(/\/admin\/try-[0-9a-f]+$/);
+    const ws = new URL(page.url()).pathname.split('/')[2]!;
+
+    // New visitors until one lands in group B (the short quiz, 50 %).
+    let sticky = false;
+    for (let attempt = 0; attempt < 20 && !sticky; attempt++) {
+      const context = await browser.newContext();
+      const visitor = await context.newPage();
+      await visitor.goto(`/${ws}/fitness-quiz`);
+      await visitor.getByRole('button', { name: 'Allow' }).click();
+      await visitor.getByRole('button', { name: 'Build muscle' }).click();
+      await visitor.waitForURL(/\/v\/1\/(focus|email)$/);
+      if (visitor.url().includes('/fitness-quiz-short/')) {
+        // Next visit: the API does not answer (cold start, 429). The browser remembers the group instead of falling back to A.
+        await context.route('**/api/public/experiments/**', (route) => route.fulfill({ status: 503, body: '{}' }));
+        await visitor.goto(`/${ws}/fitness-quiz`);
+        await visitor.getByRole('button', { name: 'Build muscle' }).click();
+        await visitor.waitForURL(new RegExp(`/${ws}/fitness-quiz-short/v/1/email$`));
+        sticky = true;
+      }
+      await context.close();
+    }
+    expect(sticky).toBe(true);
+
+    await page.getByRole('link', { name: /\/fitness-quiz ·/ }).click();
+    await expect(page.getByRole('link', { name: 'Short quiz vs full quiz' })).toBeVisible();
+
+    // A typo fix in question 1 and an answer label: publishes while the test runs.
+    await page.getByLabel('Title').fill('What is your main goal right now?');
+    await page.getByLabel('Answer 1', { exact: true }).fill('Lose some weight');
+    await page.getByRole('button', { name: 'Save draft' }).click();
+    await expect(page.getByRole('main').getByRole('status')).toHaveText('Saved');
+    await expect(page.getByText(/Publishing is blocked/)).toHaveCount(0);
+    await page.getByRole('button', { name: 'Publish' }).click();
+    await expect(page.getByRole('main').getByRole('status')).toHaveText('Published version 2');
+
+    // Removing an answer changes what the split depends on: warned right away, and Publish stays off.
+    await page.getByLabel('Remove answer 3').click();
+    await expect(page.getByText(/Publishing is blocked while the test Short quiz vs full quiz uses this funnel/)).toBeVisible();
+    await page.getByRole('button', { name: 'Save draft' }).click();
+    await expect(page.getByRole('main').getByRole('status')).toHaveText('Saved');
+    await expect(page.getByRole('button', { name: 'Publish' })).toBeDisabled();
+    await expect(page.getByRole('alert').getByRole('link', { name: 'Short quiz vs full quiz' })).toBeVisible();
+  });
 });

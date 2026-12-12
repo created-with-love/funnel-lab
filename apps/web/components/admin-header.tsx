@@ -6,6 +6,10 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { api } from '@/lib/api';
 import { useWorkspace } from '@/lib/queries';
+import { confirmLeave } from '@/lib/use-unsaved-changes';
+
+/** Throwaway users of demo sandboxes (the API's SANDBOX_EMAIL_DOMAIN). */
+const SANDBOX_EMAIL_DOMAIN = '@sandbox.funnel-lab.dev';
 
 /** `wide`: for pages whose content uses a wider container (the funnel editor), so the header lines up with it. */
 export function AdminHeader({ ws, wide = false }: { ws: string; wide?: boolean }) {
@@ -48,6 +52,7 @@ export function AdminHeader({ ws, wide = false }: { ws: string; wide?: boolean }
   });
 
   async function logout() {
+    if (!confirmLeave()) return;
     setError(null);
     try {
       await api('/auth/logout', { method: 'POST' });
@@ -84,8 +89,8 @@ export function AdminHeader({ ws, wide = false }: { ws: string; wide?: boolean }
           </nav>
         </div>
         <div className="row small">
-          {/* A sandbox's user is a throwaway address: no point showing it. */}
-          <span className="muted">{workspace?.expiresAt ? 'Demo visitor' : me?.email}</span>
+          {/* A sandbox's user is a throwaway address: no point showing it, on any workspace's page (the domain says it). */}
+          <span className="muted">{workspace?.expiresAt || me?.email.endsWith(SANDBOX_EMAIL_DOMAIN) ? 'Demo visitor' : me?.email}</span>
           {error && <span className="error" role="alert">{error}</span>}
           <button className="btn" onClick={logout}>Sign out</button>
         </div>

@@ -247,12 +247,38 @@ describe('experiments', () => {
       change(draft);
       return (await ctx.http().patch(base).set('Origin', ORIGIN).set('Cookie', cookie).send({ draft, revision: current.revision }).expect(200)).body.revision as number;
     };
-    // Other steps may change; the first step's wording too (ids and type stay).
+    // Other steps may change; the first step's wording too (ids and type stay): the question and the answer labels.
     let revision = await edit((d) => (d.steps[0].title = 'What brings you here?'));
     await post(`${base}/publish`).set('Cookie', cookie).send({ revision }).expect(201);
-    revision = await edit((d) => d.steps[0].options.pop());
+    revision = await edit((d) => (d.steps[0].options[0].label = 'Lose some weight'));
+    await post(`${base}/publish`).set('Cookie', cookie).send({ revision }).expect(201);
+    // Answer order is presentation too: the split keys on option ids, not positions.
+    revision = await edit((d) => d.steps[0].options.reverse());
+    await post(`${base}/publish`).set('Cookie', cookie).send({ revision }).expect(201);
+    // Removing an answer changes what the split depends on (and what answer conditions may name): refused.
+    revision = await edit((d) => {
+      d.steps[0].options = d.steps[0].options.filter((o: { id: string }) => o.id !== 'feel-better');
+      d.routes = d.routes.filter((r: { when?: { optionId: string } }) => r.when?.optionId !== 'feel-better');
+    });
     expect((await post(`${base}/publish`).set('Cookie', cookie).send({ revision }).expect(409)).body.detail).toMatch(/Short vs long/);
     expect(detail.publishedVersion).toBe(1);
+    // The editor gets the live first step's signature, to warn before such a publish instead of after.
+    expect(detail.liveFirstStep).toBe(JSON.stringify(['goal', 'single', ['build-muscle', 'feel-better', 'lose-weight']]));
+  });
+
+  it('assignment allows as many requests per IP as events (visitors share NATs), and still has a limit', async () => {
+    const dev = await createTestApp({ NODE_ENV: 'development' });
+    try {
+      const funnelId = randomUUID(); // no test: the cheapest answer, the limit is what is under test
+      const assignOnce = () => dev.http().post('/v1/public/experiments/assign').set('Origin', ORIGIN).send({ funnelId, visitorId: randomUUID(), answer: [] });
+      for (let i = 0; i < 6; i++) {
+        const batch = await Promise.all(Array.from({ length: 50 }, assignOnce));
+        expect(batch.every((r) => r.status === 200)).toBe(true);
+      }
+      expect((await assignOnce()).status).toBe(429);
+    } finally {
+      await dev.app.close();
+    }
   });
 
   it('only owners of the workspace see and manage its tests', async () => {

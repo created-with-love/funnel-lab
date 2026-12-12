@@ -186,10 +186,86 @@ export function nextStepId(config: Pick<FunnelDraft, 'routes'>, fromId: string, 
 
 /**
  * What makes two first steps "the same" for an A/B test between funnels: a visitor answers it in one funnel and
- * continues in another, so the id, the type and the option ids must match (labels may differ in wording).
+ * continues in another, so the id, the type and the option ids must match. Only what the split depends on: the title,
+ * the labels and the order of the answers are wording, and a typo fix must publish while a test runs.
  */
 export function firstStepSignature(config: Pick<FunnelDraft, 'steps'>): string | null {
   const step = config.steps[0];
   if (!step) return null;
   return JSON.stringify([step.id, step.type, 'options' in step ? step.options.map((o) => o.id).sort() : []]);
+}
+
+/**
+ * Progress (0–1] of each step as the visitor sees it, from the graph rather than the list order: the list order is
+ * for editing, visitors follow the routes. For a step, `depth` is the longest path from the first step to it and
+ * `remaining` the longest path from it to the end; progress = (depth + 1) / (depth + 1 + remaining). Along any route
+ * depth grows and remaining shrinks, so the bar never goes back. O(steps + routes); tolerates a draft's broken graph
+ * (unknown targets are ignored, a cycle is cut where it closes) and gives unreachable steps a depth of 0.
+ */
+export function stepProgress(config: Pick<FunnelDraft, 'steps' | 'routes'>): Map<string, number> {
+  const ids = new Set(config.steps.map((s) => s.id));
+  const out = new Map<string, string[]>();
+  for (const r of config.routes) {
+    if (ids.has(r.from) && ids.has(r.to) && r.from !== r.to) out.set(r.from, [...(out.get(r.from) ?? []), r.to]);
+  }
+
+  const remaining = new Map<string, number>();
+  const onPath = new Set<string>();
+  const rest = (id: string): number => {
+    const known = remaining.get(id);
+    if (known !== undefined) return known;
+    if (onPath.has(id)) return 0; // a cycle (drafts only): stop here
+    onPath.add(id);
+    const value = Math.max(0, ...(out.get(id) ?? []).map((to) => 1 + rest(to)));
+    onPath.delete(id);
+    remaining.set(id, value);
+    return value;
+  };
+
+  // Longest path from the first step: relax edges in reverse post-order (a topological order of what is reachable).
+  const depth = new Map<string, number>();
+  const order: string[] = [];
+  const seen = new Set<string>();
+  const visit = (id: string) => {
+    seen.add(id);
+    for (const to of out.get(id) ?? []) if (!seen.has(to)) visit(to);
+    order.push(id);
+  };
+  const first = config.steps[0];
+  if (first) visit(first.id);
+  order.reverse();
+  const position = new Map(order.map((id, i) => [id, i]));
+  for (const id of order) {
+    const d = depth.get(id) ?? 0;
+    for (const to of out.get(id) ?? []) {
+      // Only forward edges: a back edge (cycle) would grow depths forever.
+      if (position.get(to)! > position.get(id)!) depth.set(to, Math.max(depth.get(to) ?? 0, d + 1));
+    }
+  }
+
+  return new Map(
+    config.steps.map((s) => {
+      const d = depth.get(s.id) ?? 0;
+      return [s.id, (d + 1) / (d + 1 + rest(s.id))];
+    }),
+  );
+}
+
+/**
+ * Deletes a step without breaking the flow through it: routes that led to it now lead where its default route went
+ * (A → deleted → C becomes A → C). Without a default next step they are removed, like its own outgoing routes.
+ */
+export function removeStep(config: FunnelDraft, stepId: string): FunnelDraft {
+  const next = config.routes.find((r) => r.from === stepId && !r.when && r.to !== stepId)?.to;
+  const routes = config.routes.flatMap((r) => {
+    if (r.from === stepId) return [];
+    if (r.to !== stepId) return [r];
+    // Bridging a step's route to itself would create a loop: drop it instead.
+    return next && next !== r.from ? [{ ...r, to: next }] : [];
+  });
+  let steps = config.steps.filter((s) => s.id !== stepId);
+  // The first step is where visitors start: when it goes, the step it led to starts the funnel, not whichever step
+  // happens to be second in the list.
+  if (config.steps[0]?.id === stepId && next) steps = [...steps.filter((s) => s.id === next), ...steps.filter((s) => s.id !== next)];
+  return { ...config, steps, routes };
 }

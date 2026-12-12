@@ -6,9 +6,10 @@ import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 import { useEffect, useState, type FormEvent } from 'react';
 import { AdminHeader } from '@/components/admin-header';
+import { NumberInput } from '@/components/number-input';
 import { audienceText, GroupTag, Results, SplitBar, StatusLabel } from '@/components/experiments/parts';
 import { api, ApiError } from '@/lib/api';
-import { keys, useExperiment, useFunnels, useWorkspace } from '@/lib/queries';
+import { isUuid, keys, useExperiment, useFunnels, useWorkspace } from '@/lib/queries';
 
 const UTM_TAGS = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term'];
 type Form = { name: string; traffic: number; variants: ExperimentVariant[]; conditions: ExperimentCondition[] };
@@ -70,12 +71,13 @@ export default function ExperimentPage() {
     onError: fail,
   });
 
-  if (error) {
+  const notFound = !isUuid(id) || (error instanceof ApiError && error.status === 404);
+  if (error || notFound) {
     return (
       <>
         <AdminHeader ws={ws} />
         <main className="container">
-          <p className="error">{error instanceof ApiError && error.status === 404 ? 'This test does not exist.' : error.message}</p>
+          <p className={notFound ? undefined : 'error'}>{notFound ? 'Not found: this test does not exist.' : error!.message}</p>
           <Link href={`/admin/${ws}/experiments`}>← A/B tests</Link>
         </main>
       </>
@@ -100,6 +102,12 @@ export default function ExperimentPage() {
     setForm({ ...form, ...patch });
   };
   const setVariant = (i: number, patch: Partial<ExperimentVariant>) => update({ variants: form.variants.map((v, j) => (j === i ? { ...v, ...patch } : v)) });
+  /** With two groups the shares always add up: editing one sets the other to the rest of 100. */
+  const setWeight = (i: number, value: number) => {
+    const weight = Math.max(1, Math.min(99, Math.round(value))); // the schema's bounds: each group gets 1–99 %
+    if (form.variants.length !== 2) return setVariant(i, { weight });
+    update({ variants: form.variants.map((v, j) => ({ ...v, weight: j === i ? weight : 100 - weight })) });
+  };
   const setCondition = (type: ExperimentCondition['type'], next: ExperimentCondition | null) =>
     update({ conditions: [...form.conditions.filter((c) => c.type !== type), ...(next ? [next] : [])] });
   const utm = form.conditions.find((c) => c.type === 'utm');
@@ -183,7 +191,7 @@ export default function ExperimentPage() {
               </label>
               <div className="row">
                 <input id="traffic" type="range" min={1} max={100} value={form.traffic} onChange={(e) => update({ traffic: Number(e.target.value) })} style={{ flex: 1 }} />
-                <input className="input" type="number" min={1} max={100} aria-label="Traffic in the test, percent" value={form.traffic} onChange={(e) => update({ traffic: Math.max(1, Math.min(100, Number(e.target.value) || 1)) })} style={{ width: 80 }} />
+                <NumberInput className="input" min={1} max={100} aria-label="Traffic in the test, percent" value={form.traffic} onChange={(n) => n !== undefined && update({ traffic: Math.max(1, Math.min(100, Math.round(n))) })} style={{ width: 80 }} />
               </div>
               <p className="muted small" style={{ margin: 0 }}>
                 Of the visitors who match the conditions, this share takes part. The rest stay in the entry funnel and are not counted.
@@ -215,15 +223,14 @@ export default function ExperimentPage() {
                       </option>
                     ))}
                   </select>
-                  <input
+                  <NumberInput
                     className="input"
-                    type="number"
                     min={1}
                     max={99}
                     aria-label={`Group ${v.key} share, percent`}
                     disabled={!groupsEditable}
                     value={v.weight}
-                    onChange={(e) => setVariant(i, { weight: Number(e.target.value) || 0 })}
+                    onChange={(n) => n !== undefined && setWeight(i, n)}
                     style={{ width: 80 }}
                   />
                   <span className="muted">%</span>

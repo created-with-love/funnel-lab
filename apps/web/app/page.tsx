@@ -3,7 +3,7 @@ import Link from 'next/link';
 export default function Home() {
   return (
     <main className="container stack" style={{ maxWidth: 720, paddingTop: 80 }}>
-      <span className="badge">Work in progress · week 2</span>
+      <span className="badge">Demo</span>
       <h1 style={{ fontSize: '2.4rem' }}>Funnel Lab</h1>
       <p className="muted" style={{ fontSize: '1.15rem' }}>
         Build subscription quiz funnels, take payments in a sandbox and run A/B tests with honest statistics.

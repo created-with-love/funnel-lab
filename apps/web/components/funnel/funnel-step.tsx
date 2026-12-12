@@ -3,7 +3,7 @@
 import { useRouter } from 'next/navigation';
 import { useEffect, useRef, useState, type CSSProperties, type FormEvent } from 'react';
 import { preload } from 'react-dom';
-import { joinTest, testIsRunning } from '@/lib/experiment-client';
+import { forgetTest, joinTest, rememberedTest, testIsRunning } from '@/lib/experiment-client';
 import { saveAnswer, track, utmProps } from '@/lib/funnel-client';
 import type { StepProps } from '@/lib/public-api';
 import styles from './funnel.module.css';
@@ -16,7 +16,7 @@ export function FunnelStep({ funnel, step, isFirst, progress, next, prefetch, an
   const [selected, setSelected] = useState<string[]>([]);
   const [email, setEmail] = useState('');
   // A/B test on this entry funnel (first step only): asked when the step shows, joined when it is answered.
-  const testRunning = useRef<Promise<boolean> | null>(null);
+  const testRunning = useRef<Promise<boolean | null> | null>(null);
   const [joining, setJoining] = useState(false);
   const completing = useRef(false); // a ref, not state: clicks before the next render must see it too
 
@@ -31,20 +31,32 @@ export function FunnelStep({ funnel, step, isFirst, progress, next, prefetch, an
     prefetch.images.forEach((src) => preload(src, { as: 'image' }));
   }, [funnel, step, isFirst, prefetch, router]);
 
+  // Open again for each step shown (also when Back brings a kept page back: effects run again then).
+  useEffect(() => {
+    completing.current = false;
+  }, [step.id]);
+
   async function complete(answer: string[], props?: Record<string, string>) {
+    // Every step, not only the first: a double click would send step_complete twice and push twice.
     if (completing.current) return;
+    completing.current = true;
     saveAnswer(funnel, step.id, answer);
     track(funnel, 'step_complete', step.id, props);
     if (isFirst && testRunning.current) {
-      completing.current = true;
       setJoining(true);
-      const elsewhere = (await testRunning.current) ? await joinTest(funnel.id, step.id, answer, step.type === 'single' || step.type === 'multi') : null;
+      const running = await testRunning.current;
+      // Unknown (the API did not answer): a returning visitor keeps the group this browser remembers.
+      const elsewhere = running
+        ? await joinTest(funnel.id, step.id, answer, step.type === 'single' || step.type === 'multi')
+        : running === null
+          ? rememberedTest(funnel.id, step.id, answer)
+          : (forgetTest(funnel.id), null); // no test any more: a remembered group must not outlive it
       if (elsewhere) return router.push(elsewhere); // another group's funnel, from its second step
-      completing.current = false;
       setJoining(false);
     }
     const to = next.byOption.find((r) => answer.includes(r.optionId))?.to ?? next.fallback;
     if (to) router.push(`/${funnel.workspace}/${funnel.slug}/v/${funnel.version}/${to}`);
+    else completing.current = false; // nowhere to go (a broken route): nothing to guard
   }
 
   const theme = { '--primary': funnel.theme.primary, '--radius': `${funnel.theme.radius}px` } as CSSProperties;

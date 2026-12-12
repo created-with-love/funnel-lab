@@ -46,14 +46,16 @@ export class FunnelsService {
 
   async get(workspaceId: string, id: string): Promise<FunnelDetail> {
     const funnel = await this.find(workspaceId, id);
-    return { ...toSummary(funnel), draft: FunnelDraft.parse(funnel.draft) };
+    // The live config is cached (immutable version key), so this is usually a Redis read, not another Postgres query.
+    const live = funnel.publishedVersion === null ? null : (await this.publicFunnels.versionConfig(id, funnel.publishedVersion)).value;
+    return { ...toSummary(funnel), draft: FunnelDraft.parse(funnel.draft), liveFirstStep: live ? firstStepSignature(live) : null };
   }
 
   async create(workspaceId: string, input: CreateFunnelRequest): Promise<FunnelDetail> {
     const funnel = await this.prisma.funnel.create({
       data: { workspaceId, name: input.name, slug: input.slug, draft: fitnessQuizTemplate },
     });
-    return { ...toSummary(funnel), draft: fitnessQuizTemplate };
+    return { ...toSummary(funnel), draft: fitnessQuizTemplate, liveFirstStep: null };
   }
 
   /**

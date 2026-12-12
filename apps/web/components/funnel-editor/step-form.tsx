@@ -1,7 +1,8 @@
 'use client';
 
-import type { FunnelDraft, Plan, Route, Step } from '@funnel-lab/contracts';
+import { removeStep, type FunnelDraft, type Plan, type Route, type Step } from '@funnel-lab/contracts';
 import { useState } from 'react';
+import { NumberInput } from '@/components/number-input';
 import styles from './funnel-editor.module.css';
 
 type StepType = Step['type'];
@@ -85,14 +86,16 @@ export function StepForm({
   function move(by: -1 | 1) {
     const to = index + by;
     if (to < 0 || to >= steps.length) return;
+    // Visitors start at the first step of the list: swapping with it changes where the funnel begins.
+    if ((to === 0 || index === 0) && !confirm(`"${steps[to === 0 ? index : to]!.title}" becomes the first step: visitors will start there. Continue?`)) return;
     const next = [...steps];
     [next[index], next[to]] = [next[to]!, next[index]!];
     update({ steps: next });
     setSelected(to);
   }
   function remove() {
-    if (!confirm(`Delete step "${step!.title}"? Routes to and from it are removed too.`)) return;
-    update({ steps: steps.filter((_, i) => i !== index), routes: routes.filter((r) => r.from !== step!.id && r.to !== step!.id) });
+    if (!confirm(`Delete step "${step!.title}"? Steps that led to it will lead to its next step instead.`)) return;
+    update(removeStep({ ...draft, steps, routes }, step!.id));
     setSelected(Math.max(0, index - 1));
   }
   function add(type: StepType) {
@@ -107,7 +110,7 @@ export function StepForm({
   const targets = (from: string) => steps.filter((s) => s.id !== from);
   // A plain function, not a component: defined in render, a component would remount on every keystroke.
   const nextSelect = (label: string, value: string, onSelect: (to: string) => void) => (
-    <select className="input" aria-label={label} value={value} onChange={(e) => onSelect(e.target.value)} style={{ flex: '0 0 42%' }}>
+    <select className={`input ${styles.next}`} aria-label={label} value={value} onChange={(e) => onSelect(e.target.value)}>
       <option value="">— no next step —</option>
       {targets(step!.id).map((s) => (
         <option key={s.id} value={s.id}>→ {s.title || s.id}</option>
@@ -132,6 +135,9 @@ export function StepForm({
             </li>
           ))}
         </ol>
+        <p className="muted small" style={{ margin: 0 }}>
+          Visitors start at step 1 and then go where each step&apos;s &ldquo;Next step&rdquo; points; the order of this list is only for editing.
+        </p>
         {!readOnly && (
           <select className="input" aria-label="Add a step" value="" onChange={(e) => e.target.value && add(e.target.value as StepType)}>
             <option value="">+ Add step…</option>
@@ -206,7 +212,7 @@ export function StepForm({
               {step.type === 'multi' && (
                 <label>
                   Max answers <span className="muted small">(empty: any)</span>
-                  <input className="input" type="number" min={1} max={12} value={step.max ?? ''} onChange={(e) => patchStep({ max: e.target.value ? Number(e.target.value) : undefined })} style={{ width: 100 }} />
+                  <NumberInput className="input" min={1} max={12} optional value={step.max} onChange={(max) => patchStep({ max })} style={{ width: 100 }} />
                 </label>
               )}
             </div>
@@ -235,8 +241,8 @@ export function StepForm({
           {step.type === 'paywall' && <PaywallFields step={step} onChange={setStep} readOnly={readOnly} />}
 
           {step.type !== 'paywall' && (
-            <div className={styles.line}>
-              <span className="small" style={{ flex: 1, fontWeight: 500 }}>
+            <div className={`${styles.line} ${styles.wrap}`}>
+              <span className="small" style={{ fontWeight: 500 }}>
                 {step.type === 'single' || step.type === 'multi' ? 'Any other answer leads to' : 'Next step'}
               </span>
               {nextSelect('Next step', defaultNext(step.id), (to) => setNext(step.id, to))}
@@ -247,7 +253,7 @@ export function StepForm({
 
       <section className={styles.group} aria-label="Theme">
         <p className={styles.groupTitle}>Theme</p>
-        <div className={styles.line}>
+        <div className={`${styles.line} ${styles.wrap}`}>
           <label className={styles.line} style={{ flex: 1 }}>
             Colour
             <input type="color" aria-label="Theme colour" value={draft.theme?.primary ?? '#4f46e5'} onChange={(e) => update({ theme: { ...draft.theme, primary: e.target.value } })} />
@@ -255,7 +261,7 @@ export function StepForm({
           </label>
           <label className={styles.line}>
             Corners
-            <input className="input" type="number" min={0} max={24} aria-label="Corner radius" value={draft.theme?.radius ?? 12} onChange={(e) => num(e.target.value) !== null && update({ theme: { ...draft.theme, radius: num(e.target.value)! } })} style={{ width: 80 }} />
+            <NumberInput className="input" min={0} max={24} aria-label="Corner radius" value={draft.theme?.radius ?? 12} onChange={(radius) => radius !== undefined && update({ theme: { ...draft.theme, radius } })} style={{ width: 80 }} />
             px
           </label>
         </div>
@@ -289,9 +295,6 @@ function StepIdField({ id, onCommit }: { id: string; onCommit: (id: string) => s
   );
 }
 
-/** Number from an input, or null while it is empty (mid-edit): `Number('')` would snap the field to 0. */
-const num = (raw: string) => (raw.trim() === '' ? null : Number(raw));
-
 function PaywallFields({ step, onChange, readOnly }: { step: Extract<Step, { type: 'paywall' }>; onChange: (s: Step) => void; readOnly: boolean }) {
   const copy = step.copy ?? {};
   const setPlan = (i: number, patch: Partial<Plan>) => onChange({ ...step, plans: step.plans.map((p, j) => (j === i ? { ...p, ...patch } : p)) });
@@ -319,14 +322,13 @@ function PaywallFields({ step, onChange, readOnly }: { step: Extract<Step, { typ
             </button>
           </div>
           <div className={styles.line}>
-            <input
+            <NumberInput
               className="input"
-              type="number"
               min={0.01}
               step={0.01}
               aria-label={`Plan ${i + 1} price`}
               value={p.priceCents / 100}
-              onChange={(e) => num(e.target.value) !== null && setPlan(i, { priceCents: Math.round(num(e.target.value)! * 100) })}
+              onChange={(price) => price !== undefined && setPlan(i, { priceCents: Math.round(price * 100) })}
               style={{ width: 100 }}
             />
             <select className="input" aria-label={`Plan ${i + 1} currency`} value={p.currency} onChange={(e) => setPlan(i, { currency: e.target.value as Plan['currency'] })} style={{ width: 80 }}>
@@ -339,7 +341,7 @@ function PaywallFields({ step, onChange, readOnly }: { step: Extract<Step, { typ
               <option>month</option>
               <option>year</option>
             </select>
-            <input className="input" type="number" min={0} max={30} aria-label={`Plan ${i + 1} free trial days`} value={p.trialDays ?? 0} onChange={(e) => num(e.target.value) !== null && setPlan(i, { trialDays: num(e.target.value)! })} style={{ width: 64 }} />
+            <NumberInput className="input" min={0} max={30} aria-label={`Plan ${i + 1} free trial days`} value={p.trialDays ?? 0} onChange={(trialDays) => trialDays !== undefined && setPlan(i, { trialDays })} style={{ width: 64 }} />
             <span className="small muted">trial days</span>
           </div>
         </div>

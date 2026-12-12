@@ -70,7 +70,14 @@ export const FunnelSummary = z.object({
 });
 export type FunnelSummary = z.infer<typeof FunnelSummary>;
 
-export const FunnelDetail = FunnelSummary.extend({ draft: FunnelDraft });
+export const FunnelDetail = FunnelSummary.extend({
+  draft: FunnelDraft,
+  /**
+   * `firstStepSignature` of the live version (null if never published): the editor compares the draft with it to warn
+   * before a publish that an active A/B test would refuse.
+   */
+  liveFirstStep: z.string().nullable(),
+});
 export type FunnelDetail = z.infer<typeof FunnelDetail>;
 
 /** Publish what the author reviewed: a draft saved since then (e.g. in another tab) gets 409, not a silent go-live. */

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { FunnelConfig, FunnelDraft, fitnessQuizTemplate, nextStepId, validateFunnelGraph, type FunnelDraft as Draft } from '../src';
+import { FunnelConfig, FunnelDraft, fitnessQuizTemplate, nextStepId, removeStep, stepProgress, validateFunnelGraph, type FunnelDraft as Draft } from '../src';
 
 const clone = (): Draft => structuredClone(fitnessQuizTemplate);
 const messages = (config: Draft) => validateFunnelGraph(config).map((i) => i.message);
@@ -92,5 +92,58 @@ describe('nextStepId', () => {
 
   it('returns null at the paywall', () => {
     expect(nextStepId(fitnessQuizTemplate, 'paywall')).toBeNull();
+  });
+});
+
+describe('stepProgress', () => {
+  it('follows the graph: the longest path through each step, never going back along a route', () => {
+    const p = stepProgress(fitnessQuizTemplate);
+    // goal → weight-info → focus → time → email → paywall is the longest path (6 steps).
+    expect(p.get('goal')).toBeCloseTo(1 / 6);
+    expect(p.get('weight-info')).toBeCloseTo(2 / 6);
+    expect(p.get('focus')).toBeCloseTo(3 / 6);
+    expect(p.get('paywall')).toBe(1);
+    for (const r of fitnessQuizTemplate.routes) expect(p.get(r.to)!).toBeGreaterThan(p.get(r.from)!);
+  });
+
+  it('ignores the list order: reordering steps (keeping the first) changes nothing', () => {
+    const [first, ...rest] = fitnessQuizTemplate.steps;
+    const shuffled = { ...fitnessQuizTemplate, steps: [first!, ...rest.reverse()] };
+    expect(stepProgress(shuffled)).toEqual(stepProgress(fitnessQuizTemplate));
+  });
+
+  it('survives a draft with a cycle, unknown targets and an unreachable step', () => {
+    const c = clone();
+    c.routes.push({ from: 'paywall', to: 'goal' }, { from: 'time', to: 'nowhere' });
+    c.steps.push({ id: 'orphan', type: 'info', title: 'Orphan', body: '' });
+    const p = stepProgress(c);
+    expect([...p.values()].every((v) => v > 0 && v <= 1)).toBe(true);
+    expect(p.get('orphan')).toBe(1);
+  });
+});
+
+describe('removeStep', () => {
+  it('bridges routes over a deleted middle step to its default next step', () => {
+    const c = removeStep(fitnessQuizTemplate, 'focus');
+    expect(c.steps.map((s) => s.id)).not.toContain('focus');
+    expect(c.routes).toContainEqual({ from: 'weight-info', to: 'time' });
+    expect(c.routes).toContainEqual({ from: 'goal', to: 'time' });
+    expect(c.routes.some((r) => r.from === 'focus' || r.to === 'focus')).toBe(false);
+    expect(validateFunnelGraph(c)).toEqual([]);
+  });
+
+  it('keeps answer routes conditional, and drops routes it cannot bridge', () => {
+    const c = removeStep(fitnessQuizTemplate, 'weight-info');
+    expect(c.routes).toContainEqual({ from: 'goal', to: 'focus', when: { optionId: 'lose-weight' } });
+    // The paywall has no next step: routes to it are removed (the graph check then asks for a new end).
+    expect(removeStep(fitnessQuizTemplate, 'paywall').routes.some((r) => r.to === 'paywall')).toBe(false);
+  });
+
+  it('removing the first step makes the step it led to the start, not the second one in the list', () => {
+    const first = fitnessQuizTemplate.steps[0]!.id;
+    const next = fitnessQuizTemplate.routes.find((r) => r.from === first && !r.when)!.to;
+    const c = removeStep(fitnessQuizTemplate, first);
+    expect(c.steps[0]!.id).toBe(next);
+    expect(c.steps).toHaveLength(fitnessQuizTemplate.steps.length - 1);
   });
 });

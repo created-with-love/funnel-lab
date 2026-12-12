@@ -35,12 +35,18 @@ export const useDailyStats = (ws: string, id: string, enabled: boolean) =>
 export const useExperiments = (ws: string) =>
   useQuery({ queryKey: keys.experiments(ws), queryFn: () => api<ExperimentSummary[]>(`/workspaces/${ws}/experiments`), refetchInterval: 30_000 });
 
+/**
+ * Ids in admin URLs are UUIDs. A mangled one is checked before asking: the API would answer with a validation error
+ * ("uuid is expected"), where the page should just say "not found".
+ */
+export const isUuid = (id: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
+
 /** One test with its results. Refreshed every 30 s while open. */
 export const useExperiment = (ws: string, id: string) =>
-  useQuery({ queryKey: [...keys.experiments(ws), id] as const, queryFn: () => api<Experiment>(`/workspaces/${ws}/experiments/${id}`), refetchInterval: 30_000 });
+  useQuery({ queryKey: [...keys.experiments(ws), id] as const, queryFn: () => api<Experiment>(`/workspaces/${ws}/experiments/${id}`), refetchInterval: 30_000, enabled: isUuid(id) });
 
 export const useFunnel = (ws: string, id: string) =>
-  useQuery({ queryKey: keys.funnel(ws, id), queryFn: () => api<FunnelDetail>(`/workspaces/${ws}/funnels/${id}`) });
+  useQuery({ queryKey: keys.funnel(ws, id), queryFn: () => api<FunnelDetail>(`/workspaces/${ws}/funnels/${id}`), enabled: isUuid(id) });
 
 /** The workspace from the URL, with the signed-in user's role in it. */
 export function useWorkspace(ws: string) {

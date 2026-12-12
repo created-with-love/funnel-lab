@@ -1,6 +1,6 @@
 'use client';
 
-import type { FunnelDraft, Plan } from '@funnel-lab/contracts';
+import { stepProgress, type FunnelDraft, type Plan } from '@funnel-lab/contracts';
 import type { CSSProperties } from 'react';
 import visitor from '@/components/funnel/funnel.module.css';
 import styles from './funnel-editor.module.css';
@@ -25,9 +25,10 @@ export function StepPreview({ draft, index }: { draft: FunnelDraft; index: numbe
   return (
     <div className={styles.phone} aria-label={`Preview of step ${position + 1}`} role="img">
       <div inert className={styles.screen}>
-        <main className={visitor.page} style={theme}>
+        {/* A div: the admin page already has its <main>. */}
+        <div className={visitor.page} style={theme}>
           <div className={visitor.progress}>
-            <span style={{ width: `${((position + 1) / draft.steps.length) * 100}%` }} />
+            <span style={{ width: `${(stepProgress(draft).get(step.id) ?? 1) * 100}%` }} />
           </div>
           {position > 0 && <span className={visitor.back}>← Back</span>}
           <h1 className={visitor.title}>{step.title}</h1>
@@ -83,7 +84,7 @@ export function StepPreview({ draft, index }: { draft: FunnelDraft; index: numbe
               <button type="button" className={visitor.cta}>{step.copy?.['cta'] ?? 'Continue'}</button>
             </div>
           )}
-        </main>
+        </div>
       </div>
     </div>
   );

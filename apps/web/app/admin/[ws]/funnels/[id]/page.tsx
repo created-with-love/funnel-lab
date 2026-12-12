@@ -1,6 +1,6 @@
 'use client';
 
-import { CreateFunnelRequest, FunnelDraft, validateFunnelGraph, type FunnelDetail, type GraphIssue, type PublishResult } from '@funnel-lab/contracts';
+import { CreateFunnelRequest, firstStepSignature, FunnelDraft, validateFunnelGraph, type FunnelDetail, type GraphIssue, type PublishResult } from '@funnel-lab/contracts';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
@@ -13,7 +13,8 @@ import { StepForm } from '@/components/funnel-editor/step-form';
 import { StepPreview } from '@/components/funnel-editor/step-preview';
 import { ViewsCard } from '@/components/funnel-editor/views';
 import { api, ApiError } from '@/lib/api';
-import { keys, useFunnel, useWorkspace } from '@/lib/queries';
+import { isUuid, keys, useExperiments, useFunnel, useWorkspace } from '@/lib/queries';
+import { useUnsavedChanges } from '@/lib/use-unsaved-changes';
 
 type Check =
   | { kind: 'json'; message: string }
@@ -79,6 +80,19 @@ function Editor({ ws, funnel, canEdit, onReload }: { ws: string; funnel: FunnelD
   const nameCheck = CreateFunnelRequest.shape.name.safeParse(name);
   const nameError = nameCheck.success ? null : nameCheck.error.issues[0]?.message ?? 'Invalid name';
   const dirty = name.trim() !== base.name || text !== JSON.stringify(base.draft, null, 2);
+  useUnsavedChanges(dirty && canEdit);
+  // Any edit makes the last status line ("Saved", a publish error) stale: it would sit next to new problems.
+  const editText = (next: string) => {
+    setText(next);
+    setMessage(null);
+  };
+
+  // A running or paused test shares this funnel's first step with its other funnels, and the API refuses to publish
+  // a different one (id, type, answer ids). Same query as the tests card, so no extra request.
+  const tests = useExperiments(ws);
+  const lockingTest = (tests.data ?? []).find((t) => t.status !== 'draft' && t.variants.some((v) => v.funnelId === funnel.id));
+  const draftFirst = result.kind === 'graph' ? firstStepSignature(result.draft) : null;
+  const firstStepLocked = !!lockingTest && funnel.liveFirstStep !== null && draftFirst !== null && draftFirst !== funnel.liveFirstStep;
 
   const save = useMutation({
     mutationFn: (draft: FunnelDraft) =>
@@ -117,7 +131,7 @@ function Editor({ ws, funnel, canEdit, onReload }: { ws: string; funnel: FunnelD
   const reload = onReload;
 
   const canSave = canEdit && dirty && !nameError && result.kind === 'graph' && !save.isPending;
-  const canPublish = canEdit && !dirty && !stale && funnel.hasUnpublishedChanges && result.kind === 'graph' && result.issues.length === 0 && !publish.isPending;
+  const canPublish = canEdit && !dirty && !stale && funnel.hasUnpublishedChanges && result.kind === 'graph' && result.issues.length === 0 && !firstStepLocked && !publish.isPending;
   const issues = result.kind === 'json' ? [{ path: [], message: `Invalid JSON: ${result.message}` }] : result.issues;
   // Where the problems are: lines to highlight in the JSON, steps to flag in the form.
   const errorLines = useMemo(() => {
@@ -157,7 +171,7 @@ function Editor({ ws, funnel, canEdit, onReload }: { ws: string; funnel: FunnelD
           <button
             className="btn btn-primary"
             disabled={!canPublish}
-            title={dirty ? 'Save the draft first' : undefined}
+            title={firstStepLocked ? 'The first step is used by an A/B test' : dirty ? 'Save the draft first' : undefined}
             onClick={() => publish.mutate()}
           >
             {publish.isPending ? 'Publishing…' : 'Publish'}
@@ -166,6 +180,13 @@ function Editor({ ws, funnel, canEdit, onReload }: { ws: string; funnel: FunnelD
       </div>
 
       {!canEdit && <p className="notice">You can look around, but this workspace is read-only for you.</p>}
+      {firstStepLocked && lockingTest && (
+        <p className="notice" role="alert">
+          Publishing is blocked while the test <Link href={`/admin/${ws}/experiments/${lockingTest.id}`}>{lockingTest.name}</Link> uses this
+          funnel: its first step (step id, type or answer ids) differs from the live version. Pause and delete the test, or undo the
+          first-step change. Wording (the question and the answer labels) can change freely.
+        </p>
+      )}
       {(conflict || stale) && (
         <p className="notice" role="alert">
           Someone else saved this funnel while you were editing. <button className="btn" onClick={reload}>Load their version</button> (your unsaved changes will be lost)
@@ -183,9 +204,12 @@ function Editor({ ws, funnel, canEdit, onReload }: { ws: string; funnel: FunnelD
       )}
 
       <div className="row" style={{ alignItems: 'stretch' }}>
-        <div style={{ flex: '1 1 320px' }}>
-          <ViewsCard ws={ws} id={funnel.id} live={funnel.publishedVersion !== null} />
-        </div>
+        {/* Never published: no views to show, and the tests card takes the whole row instead of leaving a gap. */}
+        {funnel.publishedVersion !== null && (
+          <div style={{ flex: '1 1 320px' }}>
+            <ViewsCard ws={ws} id={funnel.id} live />
+          </div>
+        )}
         <div style={{ flex: '1 1 320px' }}>
           <FunnelTestsCard ws={ws} funnelId={funnel.id} canEdit={canEdit} />
         </div>
@@ -193,14 +217,17 @@ function Editor({ ws, funnel, canEdit, onReload }: { ws: string; funnel: FunnelD
 
       <label className="card">
         Name
-        <input className="input" value={name} readOnly={!canEdit} aria-invalid={!!nameError} aria-describedby="name-error" onChange={(e) => setName(e.target.value)} />
+        <input className="input" value={name} readOnly={!canEdit} aria-invalid={!!nameError} aria-describedby="name-error" onChange={(e) => {
+            setName(e.target.value);
+            setMessage(null);
+          }} />
       </label>
       {nameError && <p id="name-error" className="error" style={{ margin: '-8px 0 0' }}>{nameError}</p>}
 
       <div className={editor.layout}>
         <div className="card stack">
           <h3 style={{ margin: 0 }}>Config (JSON)</h3>
-          <JsonEditor text={text} onChange={setText} readOnly={!canEdit} errorLines={errorLines} status={status} />
+          <JsonEditor text={text} onChange={editText} readOnly={!canEdit} errorLines={errorLines} status={status} />
           {issues.length > 0 && (
             <ul className="small" style={{ margin: 0, paddingLeft: 18 }} aria-label="Problems">
               {issues.map((i, n) => (
@@ -212,7 +239,7 @@ function Editor({ ws, funnel, canEdit, onReload }: { ws: string; funnel: FunnelD
         <div className="card stack">
           <h3 style={{ margin: 0 }}>Fields</h3>
           {formDraft ? (
-            <StepForm draft={formDraft} readOnly={!canEdit} badSteps={badSteps} selected={step} onSelect={setStep} onChange={(d) => setText(JSON.stringify(d, null, 2))} />
+            <StepForm draft={formDraft} readOnly={!canEdit} badSteps={badSteps} selected={step} onSelect={setStep} onChange={(d) => editText(JSON.stringify(d, null, 2))} />
           ) : (
             <p className="muted small" style={{ margin: 0 }}>Fix the JSON on the left to edit it field by field here.</p>
           )}
@@ -237,13 +264,24 @@ export default function FunnelPage() {
     await queryClient.refetchQueries({ queryKey: keys.funnel(ws, id) });
     setGeneration((g) => g + 1);
   };
+  const notFound = !isUuid(id) || (funnel.error instanceof ApiError && funnel.error.status === 404);
 
   return (
     <>
       <AdminHeader ws={ws} wide />
       <main className="container" style={{ maxWidth: 1480 }}>
-        {funnel.isPending && <p className="muted">Loading…</p>}
-        {funnel.error && <p className="error">{funnel.error.message}</p>}
+        {notFound ? (
+          <div className="stack">
+            {/* The API's 404 says what is missing (the workspace or the funnel); a mangled id never reaches it. */}
+            <p>{isUuid(id) && funnel.error ? funnel.error.message : 'Not found: this funnel does not exist, or the link is broken.'}</p>
+            <Link href={`/admin/${ws}`}>← Funnels</Link>
+          </div>
+        ) : (
+          <>
+            {funnel.isPending && <p className="muted">Loading…</p>}
+            {funnel.error && <p className="error">{funnel.error.message}</p>}
+          </>
+        )}
         {funnel.data && <Editor key={generation} ws={ws} funnel={funnel.data} canEdit={canEdit} onReload={reload} />}
       </main>
     </>

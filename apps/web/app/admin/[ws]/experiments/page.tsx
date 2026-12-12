@@ -77,9 +77,10 @@ export default function ExperimentsPage() {
                 Name
                 <input className="input" placeholder="e.g. Short quiz vs full quiz" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
               </label>
+              {/* Choosing the challenger as the entry clears the challenger: the list below no longer offers it. */}
               <label style={{ flex: '1 1 180px' }}>
                 Entry funnel (group A)
-                <select className="input" value={form.entry} onChange={(e) => setForm({ ...form, entry: e.target.value })}>
+                <select className="input" value={form.entry} onChange={(e) => setForm({ ...form, entry: e.target.value, challenger: form.challenger === e.target.value ? '' : form.challenger })}>
                   <option value="">Choose…</option>
                   {funnelOptions.map((f) => (
                     <option key={f.id} value={f.id}>{f.name}</option>

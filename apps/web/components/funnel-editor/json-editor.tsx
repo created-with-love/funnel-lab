@@ -9,7 +9,18 @@ export function syntaxErrorLine(text: string, message: string): number | null {
   const line = /\(line (\d+) column \d+\)|at line (\d+) column \d+ of the JSON data$/.exec(message);
   if (line) return Number(line[1] ?? line[2]);
   const position = /at position (\d+)/.exec(message);
-  return position ? text.slice(0, Number(position[1])).split('\n').length : null;
+  if (position) return text.slice(0, Number(position[1])).split('\n').length;
+  // V8 sometimes gives no position, only a quoted piece of the source around the bad token, with "..." where it
+  // was cut: `Unexpected token 'x', ..."tions": [ x\n  "... is not valid JSON` (the whole text when it is short).
+  const quoted = /^Unexpected token '([\s\S])', (\.\.\.)?"([\s\S]*)"(?:\.\.\.)? is not valid JSON$/.exec(message);
+  if (!quoted) return null;
+  const token = quoted[1]!;
+  const cut = !!quoted[2]; // cut at the start: about 10 characters of context sit before the token
+  const piece = quoted[3]!;
+  const at = text.indexOf(piece); // the first occurrence: a repeated piece may point at the wrong copy
+  if (at === -1) return null;
+  const offset = Math.max(0, piece.indexOf(token, cut ? 9 : 0));
+  return text.slice(0, at + offset).split('\n').length;
 }
 
 /**

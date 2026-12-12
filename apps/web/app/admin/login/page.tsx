@@ -10,6 +10,8 @@ function LoginForm() {
   const next = useSearchParams().get('next') ?? '/admin';
   const [email, setEmail] = useState('');
   const [error, setError] = useState<string | null>(null);
+  // Separate from the email error: a busy demo (429, or 503 when the sandbox cap is reached) is not a wrong address.
+  const [demoError, setDemoError] = useState<{ busy: boolean; text: string } | null>(null);
   const [devLink, setDevLink] = useState<string | null>(null);
   const [sent, setSent] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -35,11 +37,13 @@ function LoginForm() {
   /** A personal copy of the demo with full rights: create, edit, start and pause anything. */
   async function sandbox() {
     setBusy(true);
+    setDemoError(null);
     try {
       const { workspace } = await api<{ workspace: string }>('/auth/sandbox', { method: 'POST' });
       router.replace(next.startsWith('/admin/demo/experiments') ? `/admin/${workspace}/experiments` : `/admin/${workspace}`);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Demo is unavailable');
+      const busy = err instanceof ApiError && (err.status === 429 || err.status === 503);
+      setDemoError({ busy, text: err instanceof ApiError ? err.message : 'Demo is unavailable' });
       setBusy(false);
     }
   }
@@ -82,6 +86,11 @@ function LoginForm() {
           <button className="btn btn-primary" onClick={sandbox} disabled={busy}>
             Try the demo: your own workspace
           </button>
+          {demoError && (
+            <p className={demoError.busy ? 'notice' : 'error'} role="alert" style={{ margin: 0 }}>
+              {demoError.text}
+            </p>
+          )}
           <p className="muted small" style={{ margin: 0 }}>
             A private copy with two funnels and a running A/B test. Change anything; it is deleted after 24 hours.
           </p>

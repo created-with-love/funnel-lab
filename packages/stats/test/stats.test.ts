@@ -22,18 +22,39 @@ describe('distributions (checked against statistical tables)', () => {
 
 describe('two-proportion z-test', () => {
   it('matches a textbook example', () => {
-    // 200/1000 vs 250/1000: z ≈ 2.68, p ≈ 0.0074 (pooled), diff 5 pp, 95 % CI ≈ [1.4 pp, 8.6 pp].
+    // 200/1000 vs 250/1000: pooled se ≈ 0.01867, z ≈ 2.678, p ≈ 0.0074; Newcombe 95 % CI ≈ [1.34 pp, 8.65 pp].
     const r = compare({ visitors: 1000, conversions: 200 }, { visitors: 1000, conversions: 250 })!;
     expect(r.diff).toBeCloseTo(0.05, 10);
     expect(r.pValue).toBeCloseTo(0.0074, 4);
-    expect(r.ci[0]).toBeCloseTo(0.0137, 3);
-    expect(r.ci[1]).toBeCloseTo(0.0863, 3);
+    expect(r.ci[0]).toBeCloseTo(0.0134, 3);
+    expect(r.ci[1]).toBeCloseTo(0.0865, 3);
   });
 
   it('no difference → p = 1; no data → no answer', () => {
     expect(compare({ visitors: 500, conversions: 50 }, { visitors: 500, conversions: 50 })!.pValue).toBeCloseTo(1, 6);
     expect(compare({ visitors: 0, conversions: 0 }, { visitors: 10, conversions: 1 })).toBeNull();
     expect(compare({ visitors: 10, conversions: 0 }, { visitors: 10, conversions: 0 })!.pValue).toBe(1);
+  });
+
+  it('small samples: no false alarm at 0 sales, and the interval agrees with the test', () => {
+    // 0/10 vs 3/10: an unpooled error shrinks at 0 sales and would call this significant (p ≈ 0.04). It is not.
+    const zero = compare({ visitors: 10, conversions: 0 }, { visitors: 10, conversions: 3 })!;
+    expect(zero.pValue).toBeGreaterThan(0.05);
+    expect(zero.ci[0]).toBeLessThan(0);
+    for (const [c, t] of [[1, 5], [2, 7], [0, 3], [3, 9], [1, 4]] as const) {
+      const r = compare({ visitors: 10, conversions: c }, { visitors: 10, conversions: t })!;
+      expect(r.ci[0] > 0 || r.ci[1] < 0).toBe(r.pValue < 0.05);
+    }
+  });
+
+  it('the interval stays within ±100 pp, also when both rates are certain', () => {
+    const r = compare({ visitors: 3, conversions: 0 }, { visitors: 3, conversions: 2 })!;
+    expect(r.ci[0]).toBeGreaterThanOrEqual(-1);
+    expect(r.ci[1]).toBeLessThanOrEqual(1);
+    const all = compare({ visitors: 10, conversions: 0 }, { visitors: 10, conversions: 10 })!;
+    expect(all.pValue).toBeLessThan(0.001);
+    expect(all.ci[1]).toBe(1);
+    expect(all.ci[0]).toBeGreaterThan(0.5); // Wilson-based: not a zero-width interval at 0/n and n/n
   });
 });
 

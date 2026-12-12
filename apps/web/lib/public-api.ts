@@ -1,6 +1,6 @@
 import 'server-only';
 import type { PublicFunnel, Step } from '@funnel-lab/contracts';
-import { funnelTag, nextStepId } from '@funnel-lab/contracts';
+import { funnelTag, nextStepId, stepProgress } from '@funnel-lab/contracts';
 import { notFound } from 'next/navigation';
 import { edgeHeaders } from './edge-secret';
 
@@ -61,7 +61,9 @@ export function stepProps(funnel: PublicFunnel, stepId: string) {
     funnel: { id: funnel.funnelId, workspace: funnel.workspace, slug: funnel.slug, version: funnel.version, theme: config.theme },
     step,
     isFirst: index === 0,
-    progress: (index + 1) / config.steps.length,
+    // From the graph, not the list position: visitors follow routes, and the list order is only the editor's.
+    // O(steps + routes) on a ≤ 40-step config, on a page rendered once per version: not worth a cache.
+    progress: stepProgress(config).get(step.id) ?? 1,
     next: { byOption, fallback },
     // Prefetched while the visitor reads the current step: the next page's data and its image.
     prefetch: {

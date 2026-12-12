@@ -6,6 +6,12 @@ import { ZodPipe } from '../common/zod.pipe';
 import { EventsService } from './events.service';
 
 /**
+ * Per IP per minute for endpoints every visitor hits (events, A/B assignment). Generous because many visitors share
+ * one IP (mobile carrier or office NAT); a visitor sends ~1 event batch per step and one assignment per funnel.
+ */
+export const VISITOR_LIMIT_PER_MINUTE = 300;
+
+/**
  * Reached through the web app's same-origin `/e` rewrite: first-party, no CORS, not blocked like third-party trackers.
  * 202: accepted for storage; the browser (sendBeacon) never reads the answer anyway.
  */
@@ -16,8 +22,7 @@ export class EventsController {
 
   @Post()
   @HttpCode(202)
-  // Per IP, and many visitors can share one (mobile carrier or office NAT). A visitor sends ~1 batch per step.
-  @Throttle({ default: { limit: 300, ttl: 60_000 } })
+  @Throttle({ default: { limit: VISITOR_LIMIT_PER_MINUTE, ttl: 60_000 } })
   ingest(@Body(new ZodPipe(EventBatch)) batch: EventBatch): Promise<EventBatchResult> {
     return this.events.ingest(batch);
   }

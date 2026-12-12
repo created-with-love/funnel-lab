@@ -18,9 +18,24 @@ export interface Comparison {
 
 const rate = (a: Arm) => (a.visitors > 0 ? a.conversions / a.visitors : 0);
 
+/** Wilson score interval for one rate: stays inside [0, 1] and behaves at 0/n and n/n, unlike rate ± z·se. */
+function wilson(a: Arm, z: number): [number, number] {
+  const n = a.visitors;
+  const p = rate(a);
+  const centre = (p + (z * z) / (2 * n)) / (1 + (z * z) / n);
+  const half = (z / (1 + (z * z) / n)) * Math.sqrt((p * (1 - p)) / n + (z * z) / (4 * n * n));
+  return [centre - half, centre + half];
+}
+
 /**
- * Two-proportion z-test: is the treatment's conversion rate different from the control's?
- * The p-value uses the pooled standard error (null hypothesis: equal rates); the interval uses the unpooled one.
+ * Is the treatment's conversion rate different from the control's?
+ * - p-value: the pooled two-proportion z-test (score test). Under "no difference" both groups share one rate, so
+ *   that is the standard error to test against. (An unpooled one shrinks when a group has 0 sales and calls
+ *   0/10 vs 3/10 significant; a reviewer caught that.)
+ * - Interval: Newcombe's hybrid score interval, built from each group's Wilson interval. It stays within ±100 pp and
+ *   keeps its coverage on small samples and rates near 0, where the textbook diff ± z·se does not. It is close to
+ *   the test's verdict, though on borderline small samples the two can differ slightly: they answer different
+ *   questions (how big vs whether at all).
  */
 export function compare(control: Arm, treatment: Arm, confidence = 0.95): Comparison | null {
   if (control.visitors === 0 || treatment.visitors === 0) return null;
@@ -28,11 +43,14 @@ export function compare(control: Arm, treatment: Arm, confidence = 0.95): Compar
   const p2 = rate(treatment);
   const diff = p2 - p1;
   const pooled = (control.conversions + treatment.conversions) / (control.visitors + treatment.visitors);
-  const sePooled = Math.sqrt(pooled * (1 - pooled) * (1 / control.visitors + 1 / treatment.visitors));
-  const pValue = sePooled === 0 ? 1 : 2 * (1 - normalCdf(Math.abs(diff) / sePooled));
-  const se = Math.sqrt((p1 * (1 - p1)) / control.visitors + (p2 * (1 - p2)) / treatment.visitors);
+  const se = Math.sqrt(pooled * (1 - pooled) * (1 / control.visitors + 1 / treatment.visitors));
+  const pValue = se === 0 ? 1 : 2 * (1 - normalCdf(Math.abs(diff) / se));
   const z = normalQuantile(1 - (1 - confidence) / 2);
-  return { diff, ci: [diff - z * se, diff + z * se], pValue: Math.min(1, pValue) };
+  const [l1, u1] = wilson(control, z);
+  const [l2, u2] = wilson(treatment, z);
+  const lower = diff - Math.sqrt((p2 - l2) ** 2 + (u1 - p1) ** 2);
+  const upper = diff + Math.sqrt((u2 - p2) ** 2 + (p1 - l1) ** 2);
+  return { diff, ci: [Math.max(-1, lower), Math.min(1, upper)], pValue: Math.min(1, pValue) };
 }
 
 /**
