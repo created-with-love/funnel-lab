@@ -44,8 +44,10 @@ A full-stack portfolio project: **Next.js 16 · NestJS 12 · PostgreSQL · Redis
     - an impossible transition is checked against the provider;
     - failures are retried, then marked dead, and an operator can replay them.
   - **Access** is granted only after the provider confirms. The editor shows paid conversions.
-- **A/B tests of the paywall copy** (ADR-005): deterministic assignment (a hash of visitor and test, no lookup), a visitor
-  counts only once the paywall *showed* their variant, the server re-checks every exposure. Results per arm: provider-confirmed
+- **A/B tests between funnels** (ADR-005): a test splits an entry funnel's visitors after its first step between up to four
+  funnels, by share (1–99 % per group) and traffic (1–100 %), for visitors who match conditions (UTM tag, country, first
+  answer). Assignment is a hash of visitor and test, stored once; groups freeze at the first start; start, pause, edit and
+  delete from a list page and a test page. Results per group: provider-confirmed
   purchases, difference with a 95 % interval and p-value (two-proportion z-test), a **sample ratio mismatch** alarm and the
   sample size still needed, so nobody calls a test early. The math lives in `packages/stats`, tested against statistical tables.
 - **Daily rollup** (ADR-006): a worker job recounts only the days that received events (watermark), because unique visitors
@@ -110,8 +112,8 @@ docs/               architecture, spec and architecture decision records
   drafts are shape-checked, publishing also checks the graph (orphans, cycles, one terminal paywall).
 - [ADR-002](docs/adr/002-redis-bullmq-and-transactional-outbox.md) — Postgres is the truth, Redis is speed:
   cache-aside for published funnels, BullMQ for jobs, a transactional outbox so a job exists if and only if its data change committed.
-- [ADR-005](docs/adr/005-experiments-assignment-and-exposure.md) — A/B: assignment is a hash, exposure on view is the unit,
-  weights frozen, z-test + SRM + planned sample size;
+- [ADR-005](docs/adr/005-experiments-assignment-and-exposure.md) — A/B between funnels: split after a shared first step,
+  hash + stored assignment, conditions and traffic share, groups frozen at start, z-test + SRM + planned sample size;
 - [ADR-006](docs/adr/006-daily-rollup.md) — raw events plus a daily rollup that recounts touched days (unique visitors do not add up);
 - [ADR-008](docs/adr/008-opentelemetry-traces.md) — traces cross the outbox and the queue by storing `traceparent` with the data;
 - [ADR-009](docs/adr/009-security-baseline-and-rate-limits.md) — layered security: rate limits in Redis (fail open, per IP and per email),
@@ -121,12 +123,12 @@ docs/               architecture, spec and architecture decision records
 
 ## Quality
 
-- **123 tests**: unit tests for the funnel graph rules, request contracts and the A/B statistics (checked against tables); API integration tests against a **real Postgres and Redis**
+- **127 tests**: unit tests for the funnel graph rules, request contracts and the A/B statistics (checked against tables); API integration tests against a **real Postgres and Redis**
   (single-use magic links, CSRF, forged cookies, workspace isolation, roles, optimistic locking, concurrent publishing,
   cache hit/miss/invalidation, fail-open and fail-fast, self-healing of corrupted cache entries, outbox atomicity, event validation (per event, no emails in props) and deduplication, version pinning (including a version requested before it was published), step stats, Next.js revalidation,
   deduplication and poison rows, the worker running a job, rate limits, and payments: idempotent checkout, signed webhooks, duplicates,
   reordering, impossible transitions, dead webhooks and replay, the subscription state machine; experiments: one running test
-  per funnel under concurrent starts, deterministic assignment, forged exposures ignored, results per arm; the daily rollup recounting only touched days).
+  per entry funnel under concurrent starts, edits and deletes by status, assignment by weight and traffic, conditions, first-step compatibility, results per group; the daily rollup recounting only touched days).
 - **Playwright end-to-end tests** run the real stack (Next.js → NestJS + worker → Postgres + Redis) through a browser:
   sign-in and single-use links, sign-out, create → validate → save → publish, visitors seeing only published versions
   (and the new version right after publishing), conflicts between two tabs, the read-only demo, workspace isolation,
@@ -136,7 +138,7 @@ docs/               architecture, spec and architecture decision records
   "Allow"; a visitor keeps their version while a new one is published; friendly 404s and CSP headers.
   Payments with webhooks in chaos mode: pay → "You're in!" with the trial date and the admin's paid count +1; a declined
   card returns to the same plan with a message; a double click opens one checkout; opening the thank-you URL without
-  paying grants nothing. A/B: an owner starts a test, a visitor sees exactly their assigned variant and the admin counts them.
+  paying grants nothing. A/B: an owner creates a test between two funnels with a UTM condition, visitors without the tag stay out, tagged visitors land in both funnels, the admin counts them, pauses, resumes and deletes.
 - **Load test** (`pnpm load`, k6): one Node process on a laptop serves 2 200 req/s of mixed traffic (funnel reads, event
   batches, signed webhooks processed by the embedded worker) at p95 < 7 ms with no errors, under one core. At 4 000 req/s
   the process sits at its CPU ceiling (measured): reads stay fast (Redis), writes queue for database connections.

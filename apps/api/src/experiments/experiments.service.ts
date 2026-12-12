@@ -1,134 +1,310 @@
-import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
-import { ExperimentVariant, type Assignment, type CreateExperimentRequest, type Experiment, type FunnelEvent } from '@funnel-lab/contracts';
+import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  ExperimentCondition,
+  ExperimentVariant,
+  FunnelDraft,
+  firstStepSignature,
+  nextStepId,
+  type AssignRequest,
+  type Assignment,
+  type CreateExperimentRequest,
+  type Experiment,
+  type ExperimentSummary,
+  type FunnelConfig,
+  type UpdateExperimentRequest,
+} from '@funnel-lab/contracts';
 import { bucket, compare, pickByWeight, sampleSizePerVariant, srm } from '@funnel-lab/stats';
 import { z } from 'zod';
 import type { Experiment as ExperimentRow } from '../generated/prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { PublicFunnelsService } from '../public/public-funnels.service';
 
 const Variants = z.array(ExperimentVariant);
-/** How long the public side may serve a cached "which test runs on this funnel" (start and stop clear it here). */
+const Conditions = z.array(ExperimentCondition);
+/**
+ * How long the public side may serve a cached "which tests are active on this funnel". A change clears it in the API
+ * process that made it; other processes see it within this time (a pause can admit visitors for up to 10 s more).
+ */
 const RUNNING_TTL_MS = 10_000;
 
+type FunnelRef = { id: string; name: string; slug: string; publishedVersion: number | null };
+type FirstStep = FunnelConfig['steps'][number];
+/** Tests that matter to the entry funnel: the running one admits new visitors; paused ones still route their participants. */
+type Active = { running: ExperimentRow | null; paused: boolean };
+
 /**
- * A/B tests of the paywall copy (ADR-005).
- * - Assignment is a pure function of (visitor, experiment): no lookup, no write, same answer on every server.
- * - A visitor enters the test only when the paywall actually showed the variant (exposure event), not when they
- *   entered the funnel: visitors who never reached the paywall would only add noise to both arms.
+ * A/B tests between funnels (ADR-005, revised).
+ * - The test belongs to its entry funnel (group A). After the first step, the entry funnel asks `assign`; a visitor
+ *   who matches the conditions and falls into the traffic share gets a group by weight, stored once (the unit of
+ *   analysis). Groups B–D continue in their own funnel from the step after the shared first step.
+ * - The group is a pure function of (visitor, test), so a retry or a second server gives the same answer.
+ * - Groups and shares freeze at the first start: changing them later would mix two samples in one result.
  */
 @Injectable()
 export class ExperimentsService {
-  private readonly running = new Map<string, { at: number; experiment: ExperimentRow | null }>();
+  private readonly active = new Map<string, { at: number; value: Active }>();
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly publicFunnels: PublicFunnelsService,
+  ) {}
 
   // ---- admin ----
 
-  async list(workspaceId: string, funnelId: string): Promise<Experiment[]> {
-    await this.funnel(workspaceId, funnelId);
-    const rows = await this.prisma.experiment.findMany({ where: { funnelId }, orderBy: { createdAt: 'desc' } });
-    return Promise.all(rows.map((row) => this.withResults(row)));
+  async list(workspaceId: string): Promise<ExperimentSummary[]> {
+    const [rows, funnels] = await Promise.all([
+      this.prisma.experiment.findMany({
+        where: { funnel: { workspaceId } },
+        orderBy: { createdAt: 'desc' },
+        include: { _count: { select: { assignments: true } } },
+      }),
+      this.funnels(workspaceId),
+    ]);
+    return Promise.all(rows.map((row) => this.summary(row, funnels, row._count.assignments)));
   }
 
-  async create(workspaceId: string, funnelId: string, body: CreateExperimentRequest): Promise<Experiment> {
-    await this.funnel(workspaceId, funnelId);
-    const row = await this.prisma.experiment.create({ data: { funnelId, key: body.key, variants: body.variants, mde: body.mde } });
-    return this.withResults(row);
+  async get(workspaceId: string, id: string): Promise<Experiment> {
+    return this.detail(workspaceId, await this.row(workspaceId, id));
   }
 
-  /** draft → running. One running test per funnel: two tests on the same paywall would contaminate each other. */
-  async start(workspaceId: string, funnelId: string, id: string): Promise<Experiment> {
-    const funnel = await this.funnel(workspaceId, funnelId);
-    if (funnel.publishedVersion === null) throw new ConflictException('Publish the funnel before starting a test');
+  async create(workspaceId: string, body: CreateExperimentRequest): Promise<Experiment> {
+    await this.checkFunnels(workspaceId, body);
+    const row = await this.prisma.experiment.create({
+      data: { funnelId: body.variants[0]!.funnelId, name: body.name, traffic: body.traffic, variants: body.variants, conditions: body.conditions, mde: body.mde },
+    });
+    return this.detail(workspaceId, row);
+  }
+
+  /** Draft: anything. Paused: everything but the groups and their shares. Running: pause first. */
+  async update(workspaceId: string, id: string, body: UpdateExperimentRequest): Promise<Experiment> {
+    const current = await this.row(workspaceId, id);
+    if (current.status === 'running') throw new ConflictException('Pause the test to edit it');
+    const regrouped = JSON.stringify(Variants.parse(current.variants)) !== JSON.stringify(body.variants);
+    if (current.startedAt && regrouped) throw new ConflictException('Groups and their shares are fixed once a test has started');
+    await this.checkFunnels(workspaceId, body);
+    const { count } = await this.prisma.experiment.updateMany({
+      // A start may have slipped in since the read above: then neither a running test nor its groups may change.
+      where: { id, status: { not: 'running' }, ...(regrouped ? { startedAt: null } : {}) },
+      data: { funnelId: body.variants[0]!.funnelId, name: body.name, traffic: body.traffic, variants: body.variants, conditions: body.conditions, mde: body.mde },
+    });
+    if (count === 0) throw new ConflictException('Pause the test to edit it');
+    this.forget(current.funnelId, body.variants[0]!.funnelId);
+    return this.get(workspaceId, id);
+  }
+
+  /** draft or paused → running. One running test per entry funnel: two would fight over the same visitors. */
+  async start(workspaceId: string, id: string): Promise<Experiment> {
+    const current = await this.row(workspaceId, id);
+    if (current.status === 'running') throw new ConflictException('The test is already running');
     const row = await this.prisma.$transaction(async (tx) => {
-      // The funnel row is the lock: two "start" clicks on two experiments cannot both see "nothing running".
-      await tx.$queryRaw`SELECT id FROM "Funnel" WHERE id = ${funnelId}::uuid FOR UPDATE`;
-      if (await tx.experiment.count({ where: { funnelId, status: 'running' } })) throw new ConflictException('Another test is already running on this funnel');
-      const { count } = await tx.experiment.updateMany({ where: { id, funnelId, status: 'draft' }, data: { status: 'running', startedAt: new Date() } });
-      if (count === 0) throw new ConflictException('Only a draft test can be started');
+      // The entry funnel row is the lock: two "start" clicks on two tests cannot both see "nothing running".
+      await tx.$queryRaw`SELECT id FROM "Funnel" WHERE id = ${current.funnelId}::uuid FOR UPDATE`;
+      // The test row too, re-read under the lock: an edit saved after the read above must not start unchecked.
+      const fresh = (await tx.$queryRaw<ExperimentRow[]>`SELECT * FROM "Experiment" WHERE id = ${id}::uuid FOR UPDATE`)[0];
+      if (!fresh || fresh.funnelId !== current.funnelId) throw new ConflictException('The test changed meanwhile; reload and try again');
+      await this.checkReady(workspaceId, fresh);
+      const other = await tx.experiment.findFirst({ where: { funnelId: current.funnelId, status: 'running', id: { not: id } }, select: { name: true } });
+      if (other) throw new ConflictException(`"${other.name}" is already running on this entry funnel`);
+      const { count } = await tx.experiment.updateMany({
+        where: { id, status: { in: ['draft', 'paused'] } },
+        data: { status: 'running', startedAt: current.startedAt ?? new Date() },
+      });
+      if (count === 0) throw new ConflictException('The test changed meanwhile; reload and try again');
       return tx.experiment.findUniqueOrThrow({ where: { id } });
     });
-    this.running.delete(funnelId);
-    return this.withResults(row);
+    this.forget(row.funnelId);
+    return this.detail(workspaceId, row);
   }
 
-  /** running → stopped. Final: a stopped test is never restarted (its weights and sample would be mixed). */
-  async stop(workspaceId: string, funnelId: string, id: string): Promise<Experiment> {
-    await this.funnel(workspaceId, funnelId);
-    const { count } = await this.prisma.experiment.updateMany({ where: { id, funnelId, status: 'running' }, data: { status: 'stopped', stoppedAt: new Date() } });
-    if (count === 0) throw new ConflictException('Only a running test can be stopped');
-    this.running.delete(funnelId);
-    return this.withResults(await this.prisma.experiment.findUniqueOrThrow({ where: { id } }));
+  /** running → paused. New visitors stay in the entry funnel; those already in the test keep their group. */
+  async pause(workspaceId: string, id: string): Promise<Experiment> {
+    const current = await this.row(workspaceId, id);
+    const { count } = await this.prisma.experiment.updateMany({ where: { id, status: 'running' }, data: { status: 'paused' } });
+    if (count === 0) throw new ConflictException('Only a running test can be paused');
+    this.forget(current.funnelId);
+    return this.get(workspaceId, id);
+  }
+
+  async remove(workspaceId: string, id: string): Promise<void> {
+    const current = await this.row(workspaceId, id);
+    const { count } = await this.prisma.experiment.deleteMany({ where: { id, status: { not: 'running' } } });
+    if (count === 0) throw new ConflictException('Pause the test before deleting it');
+    this.forget(current.funnelId);
   }
 
   // ---- public ----
 
-  /** Which variant of the running test this visitor gets. Computed, not stored: the exposure event stores it. */
-  async assign(funnelId: string, visitorId: string): Promise<Assignment> {
-    const experiment = await this.runningFor(funnelId);
-    if (!experiment) return { experiment: null };
-    const variant = this.variantFor(experiment, visitorId);
-    return { experiment: { id: experiment.id, variant: variant.key, copy: variant.copy } };
+  /** Cheap check the entry funnel makes on its first step: is there anything to ask `assign` about? */
+  async isRunning(funnelId: string) {
+    const { running, paused } = await this.activeFor(funnelId);
+    return { running: running !== null || paused };
   }
 
   /**
-   * Stores exposures from an accepted event batch. The server recomputes the variant: a forged event cannot put a
-   * visitor into another arm or into a test that is not running. The first exposure wins (the visitor's arm never
-   * changes anyway, and the time of the first one is when they entered the test).
+   * The visitor's group, decided once and stored. A visitor already in the test keeps their group even if the
+   * conditions or the traffic share changed since. `country` comes from the hosting platform, never from the body.
    */
-  async recordExposures(events: FunnelEvent[]) {
-    const rows: { experimentId: string; visitorId: string; variant: string; assignedAt: Date }[] = [];
-    for (const e of events) {
-      if (e.name !== 'exposure') continue;
-      const experiment = await this.runningFor(e.funnelId);
-      if (!experiment || e.props?.['experiment'] !== experiment.id) continue;
-      const variant = this.variantFor(experiment, e.visitorId);
-      if (e.props['variant'] !== variant.key) continue;
-      // A phone clock running fast must not put the exposure after a purchase the server stamps (it would not count).
-      const assignedAt = new Date(Math.min(Date.parse(e.occurredAt), Date.now()));
-      rows.push({ experimentId: experiment.id, visitorId: e.visitorId, variant: variant.key, assignedAt });
+  async assign(body: AssignRequest, country: string | null): Promise<Assignment> {
+    const { running, paused } = await this.activeFor(body.funnelId);
+    if (!running && !paused) return { experiment: null };
+    // A participant keeps their group while the test is running or paused: they started in that funnel.
+    const stored = await this.prisma.assignment.findFirst({
+      where: { visitorId: body.visitorId, experiment: { funnelId: body.funnelId, status: { in: ['running', 'paused'] } } },
+      include: { experiment: true },
+      orderBy: { assignedAt: 'desc' },
+    });
+    const experiment = stored?.experiment ?? running;
+    if (!experiment) return { experiment: null }; // only paused tests, and this visitor is not in them
+    const variants = Variants.parse(experiment.variants);
+    let key = stored?.variant;
+    if (!key) {
+      if (!this.matches(Conditions.parse(experiment.conditions), body, country)) return { experiment: null };
+      // Its own hash, so who takes part does not correlate with which group they get.
+      if (bucket(body.visitorId, `${experiment.id}:traffic`) >= experiment.traffic * 100) return { experiment: null };
+      key = variants[pickByWeight(bucket(body.visitorId, experiment.id), variants)]!.key;
     }
-    if (rows.length > 0) await this.prisma.assignment.createMany({ data: rows, skipDuplicates: true });
+    const variant = variants.find((v) => v.key === key);
+    if (!variant) return { experiment: null };
+    // Where a B–D visitor continues. Resolved before storing: a group that cannot be reached must not count anyone.
+    const next = variant.key === 'A' ? null : await this.continuation(variant.funnelId, body.answer);
+    if (variant.key !== 'A' && !next) return { experiment: null };
+    if (!stored) {
+      await this.prisma.assignment.createMany({ data: [{ experimentId: experiment.id, visitorId: body.visitorId, variant: variant.key }], skipDuplicates: true });
+    }
+    return { experiment: { id: experiment.id, variant: variant.key, next } };
   }
 
   // ---- internals ----
 
-  private variantFor(experiment: ExperimentRow, visitorId: string) {
-    const variants = Variants.parse(experiment.variants);
-    return variants[pickByWeight(bucket(visitorId, experiment.id), variants)]!;
+  private matches(conditions: ExperimentCondition[], body: AssignRequest, country: string | null) {
+    return conditions.every((c) => {
+      if (c.type === 'utm') return (body.utm[c.param] ?? '').toLowerCase() === c.value.toLowerCase();
+      if (c.type === 'country') return country !== null && c.countries.includes(country);
+      return body.answer.some((a) => c.optionIds.includes(a));
+    });
   }
 
-  /** Cached per process for a few seconds: every paywall view asks, and tests start and stop rarely. */
-  private async runningFor(funnelId: string): Promise<ExperimentRow | null> {
-    const cached = this.running.get(funnelId);
-    if (cached && Date.now() - cached.at < RUNNING_TTL_MS) return cached.experiment;
-    const experiment = await this.prisma.experiment.findFirst({ where: { funnelId, status: 'running' } });
-    if (this.running.size > 10_000) this.running.clear(); // random funnel ids must not grow memory forever
-    this.running.set(funnelId, { at: Date.now(), experiment });
-    return experiment;
-  }
-
-  private async funnel(workspaceId: string, id: string) {
-    const funnel = await this.prisma.funnel.findFirst({ where: { id, workspaceId }, select: { id: true, publishedVersion: true } });
-    if (!funnel) throw new NotFoundException('Funnel not found');
-    return funnel;
+  private async continuation(funnelId: string, answer: string[]): Promise<NonNullable<Assignment['experiment']>['next']> {
+    const funnel = await this.prisma.funnel.findUnique({ where: { id: funnelId }, select: { slug: true, publishedVersion: true, workspace: { select: { slug: true } } } });
+    if (!funnel?.publishedVersion) return null;
+    const { value: config } = await this.publicFunnels.versionConfig(funnelId, funnel.publishedVersion);
+    const first = config?.steps[0];
+    const stepId = config && first ? nextStepId(config, first.id, answer) : null;
+    if (!stepId) return null;
+    return { funnelId, workspace: funnel.workspace.slug, slug: funnel.slug, version: funnel.publishedVersion, stepId };
   }
 
   /**
-   * Per arm: exposed visitors, and how many of them later started / completed a checkout of this funnel.
-   * Purchases are the provider-confirmed checkouts (webhooks), the same number as in the funnel stats. Only checkouts
-   * started while the test ran count: after a stop everyone sees the same copy again, so the results stay final.
+   * Before a start: every group's funnel is published and opens with the entry funnel's first step (same id, type and
+   * options), so a visitor can answer it in one funnel and continue in another; answer conditions name real options.
    */
-  private async withResults(row: ExperimentRow): Promise<Experiment> {
+  private async checkReady(workspaceId: string, row: ExperimentRow) {
     const variants = Variants.parse(row.variants);
+    const funnels = await this.funnels(workspaceId);
+    let entry: FirstStep | undefined;
+    for (const v of variants) {
+      const funnel = funnels.get(v.funnelId);
+      if (!funnel) throw new ConflictException(`Group ${v.key}: the funnel no longer exists`);
+      if (!funnel.publishedVersion) throw new ConflictException(`Group ${v.key}: publish "${funnel.name}" first`);
+      const { value: config } = await this.publicFunnels.versionConfig(funnel.id, funnel.publishedVersion);
+      const first = config?.steps[0];
+      if (!config || !first || first.type === 'paywall') throw new ConflictException(`Group ${v.key}: "${funnel.name}" needs a step before the paywall`);
+      if (!entry) entry = first;
+      else if (firstStepSignature(config) !== firstStepSignature({ steps: [entry] })) {
+        throw new ConflictException(`Group ${v.key}: "${funnel.name}" must start with the same first step as the entry funnel (same id, type and options)`);
+      }
+    }
+    const answer = Conditions.parse(row.conditions).find((c) => c.type === 'answer');
+    if (answer && entry) {
+      const options = 'options' in entry ? entry.options.map((o) => o.id) : [];
+      if (answer.optionIds.some((o) => !options.includes(o))) throw new ConflictException('The answer condition names options the first step does not have');
+    }
+    // Answers leave the browser only for choice steps: an email first step would send the address to the API.
+    if (entry && entry.type !== 'single' && entry.type !== 'multi' && entry.type !== 'info') {
+      throw new ConflictException('The entry funnel must start with a question or an info step');
+    }
+  }
+
+  private async checkFunnels(workspaceId: string, body: CreateExperimentRequest) {
+    const funnels = await this.funnels(workspaceId);
+    if (body.variants.some((v) => !funnels.has(v.funnelId))) throw new BadRequestException('Every group needs a funnel of this workspace');
+  }
+
+  private async funnels(workspaceId: string): Promise<Map<string, FunnelRef>> {
+    const rows = await this.prisma.funnel.findMany({ where: { workspaceId }, select: { id: true, name: true, slug: true, publishedVersion: true } });
+    return new Map(rows.map((f) => [f.id, f]));
+  }
+
+  private async row(workspaceId: string, id: string) {
+    const row = await this.prisma.experiment.findFirst({ where: { id, funnel: { workspaceId } } });
+    if (!row) throw new NotFoundException('Test not found');
+    return row;
+  }
+
+  private forget(...funnelIds: string[]) {
+    funnelIds.forEach((id) => this.active.delete(id));
+  }
+
+  /** Cached per process for a few seconds: every entry funnel visit asks, and tests change rarely. */
+  private async activeFor(funnelId: string): Promise<Active> {
+    const cached = this.active.get(funnelId);
+    if (cached && Date.now() - cached.at < RUNNING_TTL_MS) return cached.value;
+    const [running, paused] = await Promise.all([
+      this.prisma.experiment.findFirst({ where: { funnelId, status: 'running' } }),
+      this.prisma.experiment.count({ where: { funnelId, status: 'paused' } }),
+    ]);
+    if (this.active.size > 10_000) this.active.clear(); // random funnel ids must not grow memory forever
+    const value = { running, paused: paused > 0 };
+    this.active.set(funnelId, { at: Date.now(), value });
+    return value;
+  }
+
+  private async summary(row: ExperimentRow, funnels: Map<string, FunnelRef>, participants: number): Promise<ExperimentSummary> {
+    return {
+      id: row.id,
+      name: row.name,
+      status: row.status,
+      traffic: row.traffic,
+      variants: Variants.parse(row.variants).map((v) => ({ ...v, funnel: funnels.get(v.funnelId) ?? null })),
+      conditions: Conditions.parse(row.conditions),
+      mde: row.mde,
+      participants,
+      createdAt: row.createdAt.toISOString(),
+      startedAt: row.startedAt?.toISOString() ?? null,
+      entryStep: await this.entryStep(funnels.get(row.funnelId)),
+    };
+  }
+
+  /** The entry funnel's first step (live version, else the draft; both cached): what an answer condition can name. */
+  private async entryStep(funnel: FunnelRef | undefined): Promise<Experiment['entryStep']> {
+    if (!funnel) return null;
+    let first: FirstStep | undefined;
+    if (funnel.publishedVersion) first = (await this.publicFunnels.versionConfig(funnel.id, funnel.publishedVersion)).value?.steps[0];
+    if (!first) {
+      const row = await this.prisma.funnel.findUnique({ where: { id: funnel.id }, select: { draft: true } });
+      first = FunnelDraft.safeParse(row?.draft).data?.steps[0];
+    }
+    if (!first) return null;
+    return { id: first.id, title: first.title, options: 'options' in first ? first.options.map((o) => ({ id: o.id, label: o.label })) : [] };
+  }
+
+  /**
+   * Per group: assigned visitors, and how many of them later started / completed a checkout in any funnel of the
+   * test. Purchases are provider-confirmed checkouts (webhooks), the same number as in the funnel stats.
+   */
+  private async detail(workspaceId: string, row: ExperimentRow): Promise<Experiment> {
+    const variants = Variants.parse(row.variants);
+    const funnels = await this.funnels(workspaceId);
+    const funnelIds = variants.map((v) => v.funnelId);
     const counts = await this.prisma.$queryRaw<{ variant: string; visitors: number; starts: number; purchases: number }[]>`
       SELECT a.variant,
              COUNT(*)::int AS visitors,
              COUNT(*) FILTER (WHERE EXISTS (
                SELECT 1 FROM "Checkout" c
-               WHERE c."visitorId" = a."visitorId" AND c."funnelId" = ${row.funnelId}::uuid AND c."createdAt" >= a."assignedAt" AND c."createdAt" <= ${row.stoppedAt ?? new Date()}))::int AS starts,
+               WHERE c."visitorId" = a."visitorId" AND c."funnelId" = ANY(${funnelIds}::uuid[]) AND c."createdAt" >= a."assignedAt"))::int AS starts,
              COUNT(*) FILTER (WHERE EXISTS (
                SELECT 1 FROM "Checkout" c
-               WHERE c."visitorId" = a."visitorId" AND c."funnelId" = ${row.funnelId}::uuid AND c."createdAt" >= a."assignedAt" AND c."createdAt" <= ${row.stoppedAt ?? new Date()}
+               WHERE c."visitorId" = a."visitorId" AND c."funnelId" = ANY(${funnelIds}::uuid[]) AND c."createdAt" >= a."assignedAt"
                  AND c.status = 'completed'))::int AS purchases
       FROM "Assignment" a
       WHERE a."experimentId" = ${row.id}::uuid
@@ -142,13 +318,7 @@ export class ExperimentsService {
     const baseline = control.visitors > 0 ? control.purchases / control.visitors : 0;
     const needed = sampleSizePerVariant(baseline, row.mde);
     return {
-      id: row.id,
-      key: row.key,
-      status: row.status,
-      variants,
-      mde: row.mde,
-      startedAt: row.startedAt?.toISOString() ?? null,
-      stoppedAt: row.stoppedAt?.toISOString() ?? null,
+      ...(await this.summary(row, funnels, arms.reduce((s, a) => s + a.visitors, 0))),
       results: {
         variants: arms.map((a, i) => ({ ...a, vsControl: i === 0 ? null : compare(toArm(control), toArm(a)) })),
         srmPValue: srm(arms.map((a) => a.visitors), arms.map((a) => a.weight)).pValue,

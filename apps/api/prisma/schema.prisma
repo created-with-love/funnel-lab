@@ -285,34 +285,39 @@ model FakeProviderSubscription {
 enum ExperimentStatus {
   draft
   running
-  stopped
+  paused
 }
 
-/// A/B test of the paywall copy. At most one running per funnel (checked under a lock on the funnel row).
+/// A/B test between funnels: `funnelId` is the entry funnel (group A). At most one running per entry funnel
+/// (checked under a lock on the funnel row).
 model Experiment {
-  id        String           @id @default(uuid()) @db.Uuid
-  funnelId  String           @db.Uuid
-  key       String
-  status    ExperimentStatus @default(draft)
-  /// [{ key: "A", weight: 50, copy: {} }, { key: "B", weight: 50, copy: { headline: "…" } }]. Frozen once running.
-  variants  Json
+  id          String           @id @default(uuid()) @db.Uuid
+  funnelId    String           @db.Uuid
+  name        String
+  status      ExperimentStatus @default(draft)
+  /// Share of matching visitors who take part, 1–100.
+  traffic     Int              @default(100)
+  /// [{ key: "A", funnelId: <entry>, weight: 50 }, { key: "B", funnelId: …, weight: 50 }]. Frozen after the first start.
+  variants    Json
+  /// [{ type: "utm", param, value } | { type: "country", countries } | { type: "answer", optionIds }], all must hold.
+  conditions  Json             @default("[]")
   /// Minimum detectable effect (relative) the sample size is planned for.
-  mde       Float
-  createdAt DateTime         @default(now())
-  startedAt DateTime?
-  stoppedAt DateTime?
-  funnel    Funnel           @relation(fields: [funnelId], references: [id], onDelete: Cascade)
+  mde         Float
+  createdAt   DateTime         @default(now())
+  startedAt   DateTime?
+  funnel      Funnel           @relation(fields: [funnelId], references: [id], onDelete: Cascade)
+  assignments Assignment[]
 
-  @@unique([funnelId, key])
   @@index([funnelId, status])
 }
 
-/// Exposure: this visitor saw this variant on the paywall (first time only). The unit of analysis of a test.
+/// This visitor was put into this group after the entry funnel's first step. The unit of analysis of a test.
 model Assignment {
   experimentId String   @db.Uuid
   visitorId    String   @db.Uuid
   variant      String
-  assignedAt   DateTime @default(now())
+  assignedAt   DateTime   @default(now())
+  experiment   Experiment @relation(fields: [experimentId], references: [id], onDelete: Cascade)
 
   @@id([experimentId, visitorId])
 }

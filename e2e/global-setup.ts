@@ -17,6 +17,12 @@ export default async function globalSetup() {
   await pg.end();
 
   execSync('npx tsx prisma/seed.ts', { cwd: api, env, stdio: 'pipe' });
+  // The seed starts a demo A/B test on the demo funnel. Other specs walk that funnel and expect its own steps, so the
+  // test is paused here; experiments.spec.ts runs its own test in its own workspace.
+  const seeded = new Client({ connectionString: DATABASE_URL });
+  await seeded.connect();
+  await seeded.query(`UPDATE "Experiment" SET status = 'paused'`);
+  await seeded.end();
 
   // Next.js keeps fetched data on disk between runs. The database was just recreated with new ids,
   // so cached funnel pages from the previous run would point at funnels that no longer exist.

@@ -1,6 +1,6 @@
 # ADR-005: Deterministic assignment, exposure on view, frozen weights
 
-- Status: accepted
+- Status: accepted; revised 2026-12-13 (tests between funnels, see the end)
 - Date: 2026-12-11
 
 ## Context
@@ -46,3 +46,26 @@ from 50/50 all produce confident, wrong answers.
   exposure must carry.
 - The sample size uses the control's rate so far, so the estimate moves while A collects data; up to three treatment
   arms are compared with the control without a multiple-comparison correction (documented, not hidden).
+
+## Revision 2026-12-13: tests between funnels
+
+The product needs to compare whole funnels (a shorter quiz, another price, other copy), not only the paywall text, and to
+target who takes part. Copy tests are removed; one model remains.
+
+- **A test belongs to an entry funnel** (group A, where the traffic lands) and splits its visitors between up to four
+  funnels of the workspace. Shares are 1–99 % per group (sum 100); a traffic share of 1–100 % decides who takes part at all.
+- **The split happens after the first step**, because a condition may depend on its answer. Every funnel of a test must
+  open with the same first step (id, type, options), checked at start; group B–D visitors continue in their own funnel
+  from the step their answer leads to.
+- **Conditions** (all must hold): a UTM tag of the landing URL, the country (platform geo lookup, set by the web proxy,
+  never by the browser), the answer to the first step.
+- **The assignment is stored** at that moment and is the unit of analysis (it replaces the `exposure` event): the funnels
+  diverge right there, so the visitor already experiences their group. A stored group wins over later changes of
+  conditions or traffic. The hash stays: the same visitor gets the same group on any server.
+- **The first step stays put:** publishing a different first step (id, type, options) of a funnel in a running or paused
+  test is refused. The entry funnel must open with a choice or info step: answers leave the browser only for choices.
+- **Statuses:** draft → running ⇄ paused. Groups and shares freeze at the first start; name, traffic and conditions can
+  change while paused. A paused test keeps its participants' groups and admits nobody new.
+- **Consequences:** one extra request on the entry funnel's first step (`running`, while the visitor reads), and an
+  `assign` round trip only when a test runs (≤ 1.5 s, else the visitor stays in the entry funnel). Purchases count in
+  any funnel of the test.

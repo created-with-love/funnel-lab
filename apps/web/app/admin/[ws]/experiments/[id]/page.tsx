@@ -1,0 +1,363 @@
+'use client';
+
+import { UpdateExperimentRequest, type Experiment, type ExperimentCondition, type ExperimentVariant } from '@funnel-lab/contracts';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
+import Link from 'next/link';
+import { useParams, useRouter } from 'next/navigation';
+import { useEffect, useState, type FormEvent } from 'react';
+import { AdminHeader } from '@/components/admin-header';
+import { audienceText, GroupTag, Results, SplitBar, StatusLabel } from '@/components/experiments/parts';
+import { api, ApiError } from '@/lib/api';
+import { keys, useExperiment, useFunnels, useWorkspace } from '@/lib/queries';
+
+const UTM_TAGS = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term'];
+type Form = { name: string; traffic: number; variants: ExperimentVariant[]; conditions: ExperimentCondition[] };
+
+const toForm = (e: Experiment): Form => ({
+  name: e.name,
+  traffic: e.traffic,
+  variants: e.variants.map(({ key, funnelId, weight }) => ({ key, funnelId, weight })),
+  conditions: e.conditions,
+});
+
+/** One A/B test: its results, start / pause / delete, and its settings (traffic share, groups, conditions). */
+export default function ExperimentPage() {
+  const { ws, id } = useParams<{ ws: string; id: string }>();
+  const router = useRouter();
+  const queryClient = useQueryClient();
+  const { canEdit } = useWorkspace(ws);
+  const { data: exp, error } = useExperiment(ws, id);
+  const funnels = useFunnels(ws);
+  const [form, setForm] = useState<Form | null>(null);
+  const [message, setMessage] = useState<{ error: boolean; text: string } | null>(null);
+
+  // The form follows the server until the user starts editing (the page refreshes every 30 s).
+  const [dirty, setDirty] = useState(false);
+  // Bumped when the form is reset from the server (save, discard): remounts the uncontrolled country field.
+  const [resets, setResets] = useState(0);
+  useEffect(() => {
+    if (exp && !dirty) setForm(toForm(exp));
+  }, [exp, dirty]);
+
+  const refresh = () => queryClient.invalidateQueries({ queryKey: keys.experiments(ws) });
+  const fail = (err: Error) => setMessage({ error: true, text: err.message });
+  const save = useMutation({
+    mutationFn: (body: UpdateExperimentRequest) => api<Experiment>(`/workspaces/${ws}/experiments/${id}`, { method: 'PATCH', body }),
+    onSuccess: async (saved) => {
+      // The response is the new state: put it in the cache first, so the form does not flash the old values.
+      queryClient.setQueryData([...keys.experiments(ws), id], saved);
+      setDirty(false);
+      setResets((n) => n + 1);
+      setMessage({ error: false, text: 'Saved' });
+      await refresh();
+    },
+    onError: fail,
+  });
+  const act = useMutation({
+    mutationFn: (action: 'start' | 'pause') => api<Experiment>(`/workspaces/${ws}/experiments/${id}/${action}`, { method: 'POST' }),
+    onSuccess: () => setMessage(null),
+    onError: fail,
+    onSettled: refresh,
+  });
+  const remove = useMutation({
+    mutationFn: () => api(`/workspaces/${ws}/experiments/${id}`, { method: 'DELETE' }),
+    onSuccess: async () => {
+      await refresh();
+      router.push(`/admin/${ws}/experiments`);
+    },
+    onError: fail,
+  });
+
+  if (error) {
+    return (
+      <>
+        <AdminHeader ws={ws} />
+        <main className="container">
+          <p className="error">{error instanceof ApiError && error.status === 404 ? 'This test does not exist.' : error.message}</p>
+          <Link href={`/admin/${ws}/experiments`}>← A/B tests</Link>
+        </main>
+      </>
+    );
+  }
+  if (!exp || !form) {
+    return (
+      <>
+        <AdminHeader ws={ws} />
+        <main className="container muted">Loading…</main>
+      </>
+    );
+  }
+
+  const started = exp.startedAt !== null;
+  const editable = canEdit && exp.status !== 'running';
+  const groupsEditable = editable && !started;
+  const total = form.variants.reduce((s, v) => s + v.weight, 0);
+  const update = (patch: Partial<Form>) => {
+    setDirty(true);
+    setMessage(null);
+    setForm({ ...form, ...patch });
+  };
+  const setVariant = (i: number, patch: Partial<ExperimentVariant>) => update({ variants: form.variants.map((v, j) => (j === i ? { ...v, ...patch } : v)) });
+  const setCondition = (type: ExperimentCondition['type'], next: ExperimentCondition | null) =>
+    update({ conditions: [...form.conditions.filter((c) => c.type !== type), ...(next ? [next] : [])] });
+  const utm = form.conditions.find((c) => c.type === 'utm');
+  const country = form.conditions.find((c) => c.type === 'country');
+  const answer = form.conditions.find((c) => c.type === 'answer');
+
+  function submit(e: FormEvent) {
+    e.preventDefault();
+    const parsed = UpdateExperimentRequest.safeParse({ ...form, name: form!.name.trim(), mde: exp!.mde });
+    if (!parsed.success) return setMessage({ error: true, text: parsed.error.issues[0]?.message ?? 'Check the settings' });
+    save.mutate(parsed.data);
+  }
+
+  return (
+    <>
+      <AdminHeader ws={ws} />
+      <main className="container stack">
+        <Link href={`/admin/${ws}/experiments`} className="small">
+          ← A/B tests
+        </Link>
+        <div className="row" style={{ justifyContent: 'space-between' }}>
+          <div className="stack" style={{ gap: 4 }}>
+            <h1 style={{ margin: 0 }}>{exp.name}</h1>
+            <div className="row small muted">
+              <StatusLabel status={exp.status} />
+              <span>· {exp.participants} participants</span>
+              {exp.startedAt && <span>· since {new Date(exp.startedAt).toLocaleDateString()}</span>}
+            </div>
+          </div>
+          {canEdit && (
+            <div className="row">
+              {exp.status === 'running' ? (
+                <button className="btn" disabled={act.isPending} onClick={() => act.mutate('pause')}>
+                  ❚❚ Pause
+                </button>
+              ) : (
+                <button className="btn btn-primary" disabled={act.isPending || dirty} title={dirty ? 'Save the settings first' : undefined} onClick={() => act.mutate('start')}>
+                  ▶ {exp.status === 'draft' ? 'Start test' : 'Resume'}
+                </button>
+              )}
+              {exp.status !== 'running' && (
+                <button
+                  className="btn"
+                  style={{ color: 'var(--danger)' }}
+                  disabled={remove.isPending}
+                  onClick={() => confirm(`Delete "${exp.name}" and its results? This cannot be undone.`) && remove.mutate()}
+                >
+                  Delete
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+        {message && (
+          <p className={message.error ? 'error' : 'muted small'} role={message.error ? 'alert' : 'status'} style={{ margin: 0 }}>
+            {message.text}
+          </p>
+        )}
+
+        <section className="card stack" aria-labelledby="results">
+          <h2 id="results" style={{ margin: 0, fontSize: '1.1rem' }}>Results</h2>
+          <Results exp={exp} />
+        </section>
+
+        <form className="card stack" onSubmit={submit} aria-labelledby="settings">
+          <div className="row" style={{ justifyContent: 'space-between' }}>
+            <h2 id="settings" style={{ margin: 0, fontSize: '1.1rem' }}>Settings</h2>
+            {canEdit && exp.status === 'running' && <span className="notice">Pause the test to edit it</span>}
+          </div>
+          <fieldset disabled={!editable} className="stack" style={{ border: 0, margin: 0, padding: 0, gap: 20 }}>
+            <label>
+              Name
+              <input className="input" value={form.name} onChange={(e) => update({ name: e.target.value })} />
+            </label>
+
+            <div className="stack" style={{ gap: 6 }}>
+              <label htmlFor="traffic" style={{ display: 'block' }}>
+                Traffic in the test: <b>{form.traffic}%</b>
+              </label>
+              <div className="row">
+                <input id="traffic" type="range" min={1} max={100} value={form.traffic} onChange={(e) => update({ traffic: Number(e.target.value) })} style={{ flex: 1 }} />
+                <input className="input" type="number" min={1} max={100} aria-label="Traffic in the test, percent" value={form.traffic} onChange={(e) => update({ traffic: Math.max(1, Math.min(100, Number(e.target.value) || 1)) })} style={{ width: 80 }} />
+              </div>
+              <p className="muted small" style={{ margin: 0 }}>
+                Of the visitors who match the conditions, this share takes part. The rest stay in the entry funnel and are not counted.
+              </p>
+            </div>
+
+            <div className="stack" style={{ gap: 8 }}>
+              <div className="row" style={{ justifyContent: 'space-between' }}>
+                <strong>Groups</strong>
+                {started && <span className="muted small">Fixed since the first start: changing them would mix two samples.</span>}
+              </div>
+              <SplitBar variants={form.variants.map((v) => ({ ...v, funnel: null }))} />
+              {form.variants.map((v, i) => (
+                <div key={v.key} className="row" style={{ flexWrap: 'nowrap' }}>
+                  <GroupTag index={i} />
+                  <select
+                    className="input"
+                    aria-label={`Group ${v.key} funnel`}
+                    disabled={!groupsEditable}
+                    value={v.funnelId}
+                    onChange={(e) => setVariant(i, { funnelId: e.target.value })}
+                    style={{ flex: 1 }}
+                  >
+                    {(funnels.data ?? []).filter((f) => f.id === v.funnelId || !form.variants.some((o) => o.funnelId === f.id)).map((f) => (
+                      <option key={f.id} value={f.id}>
+                        {f.name}
+                        {i === 0 ? ' (entry)' : ''}
+                        {f.publishedVersion ? '' : ' · not published'}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    className="input"
+                    type="number"
+                    min={1}
+                    max={99}
+                    aria-label={`Group ${v.key} share, percent`}
+                    disabled={!groupsEditable}
+                    value={v.weight}
+                    onChange={(e) => setVariant(i, { weight: Number(e.target.value) || 0 })}
+                    style={{ width: 80 }}
+                  />
+                  <span className="muted">%</span>
+                  {groupsEditable && i >= 2 && (
+                    <button type="button" className="btn" aria-label={`Remove group ${v.key}`} onClick={() => update({ variants: form.variants.filter((_, j) => j !== i).map((g, j) => ({ ...g, key: 'ABCD'[j]! })) })}>
+                      ✕
+                    </button>
+                  )}
+                </div>
+              ))}
+              <div className="row small" style={{ justifyContent: 'space-between' }}>
+                <span className={total === 100 ? 'muted' : 'error'}>Total: {total}%{total === 100 ? '' : ' (must be 100%)'}</span>
+                {groupsEditable && form.variants.length < 4 && (
+                  <AddGroup
+                    ws={ws}
+                    taken={form.variants.map((v) => v.funnelId)}
+                    funnels={funnels.data ?? []}
+                    onAdd={(funnelId) => {
+                      const share = Math.floor(100 / (form.variants.length + 1));
+                      const variants = [...form.variants, { key: 'ABCD'[form.variants.length]!, funnelId, weight: share }];
+                      variants[0] = { ...variants[0]!, weight: 100 - share * (variants.length - 1) };
+                      variants.slice(1).forEach((g, j) => (variants[j + 1] = { ...g, weight: share }));
+                      update({ variants });
+                    }}
+                  />
+                )}
+              </div>
+              <p className="muted small" style={{ margin: 0 }}>
+                Group A is the entry funnel. After its first step, groups B–D continue in their own funnel from the second step.
+              </p>
+            </div>
+
+            <div className="stack" style={{ gap: 10 }}>
+              <strong>Who enters the test</strong>
+              <p className="muted small" style={{ margin: 0 }}>All conditions must hold. Without conditions, every visitor who allowed analytics can take part.</p>
+
+              <Condition label="UTM tag" on={!!utm} onToggle={(on) => setCondition('utm', on ? { type: 'utm', param: 'utm_source', value: '' } : null)}>
+                {utm && (
+                  <div className="row">
+                    <select className="input" aria-label="UTM tag" value={utm.param} onChange={(e) => setCondition('utm', { ...utm, param: e.target.value })} style={{ width: 160 }}>
+                      {UTM_TAGS.map((t) => (
+                        <option key={t}>{t}</option>
+                      ))}
+                    </select>
+                    <span>=</span>
+                    <input className="input" aria-label="UTM value" placeholder="e.g. test" value={utm.value} onChange={(e) => setCondition('utm', { ...utm, value: e.target.value })} style={{ flex: 1 }} />
+                  </div>
+                )}
+              </Condition>
+
+              <Condition label="Country" on={!!country} onToggle={(on) => setCondition('country', on ? { type: 'country', countries: ['US'] } : null)}>
+                {country && (
+                  <input
+                    className="input"
+                    key={resets}
+                    aria-label="Country codes"
+                    placeholder="US, CA"
+                    defaultValue={country.countries.join(', ')}
+                    onChange={(e) =>
+                      setCondition('country', {
+                        type: 'country',
+                        countries: e.target.value.toUpperCase().split(/[\s,]+/).filter(Boolean),
+                      })
+                    }
+                  />
+                )}
+              </Condition>
+
+              <Condition
+                label="Answer on the first step"
+                on={!!answer}
+                disabled={!exp.entryStep || exp.entryStep.options.length === 0}
+                hint={!exp.entryStep || exp.entryStep.options.length === 0 ? 'The entry funnel’s first step has no options' : undefined}
+                onToggle={(on) => setCondition('answer', on ? { type: 'answer', optionIds: [exp.entryStep!.options[0]!.id] } : null)}
+              >
+                {answer && exp.entryStep && (
+                  <div className="stack" style={{ gap: 4 }}>
+                    <span className="muted small">“{exp.entryStep.title}” is any of:</span>
+                    {exp.entryStep.options.map((o) => (
+                      <label key={o.id} className="row small" style={{ gap: 8 }}>
+                        <input
+                          type="checkbox"
+                          checked={answer.optionIds.includes(o.id)}
+                          onChange={(e) => {
+                            const optionIds = e.target.checked ? [...answer.optionIds, o.id] : answer.optionIds.filter((x) => x !== o.id);
+                            setCondition('answer', optionIds.length ? { type: 'answer', optionIds } : null);
+                          }}
+                        />
+                        {o.label}
+                      </label>
+                    ))}
+                  </div>
+                )}
+              </Condition>
+            </div>
+          </fieldset>
+
+          {editable && (
+            <div className="row">
+              <button className="btn btn-primary" disabled={!dirty || save.isPending}>
+                Save settings
+              </button>
+              {dirty && (
+                <button type="button" className="btn" onClick={() => { setDirty(false); setResets((n) => n + 1); setMessage(null); }}>
+                  Discard changes
+                </button>
+              )}
+              <span className="muted small">{audienceText(form)} take part</span>
+            </div>
+          )}
+        </form>
+      </main>
+    </>
+  );
+}
+
+function Condition({ label, on, onToggle, disabled, hint, children }: { label: string; on: boolean; onToggle: (on: boolean) => void; disabled?: boolean; hint?: string; children: React.ReactNode }) {
+  return (
+    <div className="stack" style={{ gap: 8, padding: 12, border: '1px solid var(--border)', borderRadius: 8, background: on ? 'var(--surface)' : 'var(--bg)' }}>
+      <label className="row" style={{ gap: 8 }}>
+        <input type="checkbox" checked={on} disabled={disabled} onChange={(e) => onToggle(e.target.checked)} />
+        <span style={{ fontWeight: 600 }}>{label}</span>
+        {hint && <span className="muted small">· {hint}</span>}
+      </label>
+      {children}
+    </div>
+  );
+}
+
+function AddGroup({ taken, funnels, onAdd }: { ws: string; taken: string[]; funnels: { id: string; name: string }[]; onAdd: (funnelId: string) => void }) {
+  const free = funnels.filter((f) => !taken.includes(f.id));
+  if (free.length === 0) return <span className="muted">Create another funnel to add a group</span>;
+  return (
+    <select className="input" aria-label="Add a group" value="" onChange={(e) => e.target.value && onAdd(e.target.value)} style={{ width: 'auto' }}>
+      <option value="">+ Add group…</option>
+      {free.map((f) => (
+        <option key={f.id} value={f.id}>{f.name}</option>
+      ))}
+    </select>
+  );
+}

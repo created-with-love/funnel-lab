@@ -1,5 +1,6 @@
 import { ConflictException, Injectable, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import {
+  firstStepSignature,
   FunnelConfig,
   FunnelDraft,
   fitnessQuizTemplate,
@@ -98,6 +99,17 @@ export class FunnelsService {
       }
       if (funnel.publishedRevision === funnel.revision && funnel.publishedVersion !== null) {
         throw new ConflictException('Nothing to publish: the draft has not changed since the last version');
+      }
+
+      // A funnel in an active A/B test shares its first step with the test's other funnels (visitors answer it in one
+      // and continue in another). Publishing a different first step would send them down the wrong routes.
+      if (funnel.publishedVersion !== null) {
+        const live = await tx.funnelVersion.findUnique({ where: { funnelId_version: { funnelId: id, version: funnel.publishedVersion } } });
+        if (live && firstStepSignature(FunnelConfig.parse(live.config)) !== firstStepSignature(parsed.data)) {
+          const tests = await tx.experiment.findMany({ where: { status: { in: ['running', 'paused'] }, funnel: { workspaceId } }, select: { name: true, variants: true } });
+          const inTest = tests.find((t) => (t.variants as { funnelId: string }[]).some((v) => v.funnelId === id));
+          if (inTest) throw new ConflictException(`"${inTest.name}" uses this funnel: its first step cannot change while the test is running or paused`);
+        }
       }
 
       const version = (funnel.publishedVersion ?? 0) + 1;

@@ -55,7 +55,7 @@ export const PaywallStep = z.object({
   ...base,
   type: z.literal('paywall'),
   plans: z.array(Plan).min(1).max(4),
-  /** Named copy blocks. A/B tests can swap them per variant without touching the graph. */
+  /** Named copy blocks (headline, cta, …): the paywall's text, separate from the graph. */
   copy: z.record(id, safeString(300)).default({}),
 });
 
@@ -182,4 +182,14 @@ export function nextStepId(config: Pick<FunnelDraft, 'routes'>, fromId: string, 
   const routes = config.routes.filter((r) => r.from === fromId);
   const conditional = routes.find((r) => r.when && answer.includes(r.when.optionId));
   return (conditional ?? routes.find((r) => !r.when))?.to ?? null;
+}
+
+/**
+ * What makes two first steps "the same" for an A/B test between funnels: a visitor answers it in one funnel and
+ * continues in another, so the id, the type and the option ids must match (labels may differ in wording).
+ */
+export function firstStepSignature(config: Pick<FunnelDraft, 'steps'>): string | null {
+  const step = config.steps[0];
+  if (!step) return null;
+  return JSON.stringify([step.id, step.type, 'options' in step ? step.options.map((o) => o.id).sort() : []]);
 }

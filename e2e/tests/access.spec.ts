@@ -10,7 +10,7 @@ test.describe('access and security', () => {
     await expect(page.getByText('read-only demo')).toBeVisible();
     await expect(page.getByLabel('New funnel')).toHaveCount(0);
 
-    await page.getByRole('link', { name: /Fitness quiz/i }).click();
+    await page.getByRole('link', { name: /\/fitness-quiz ·/ }).click();
     await expect(page.getByText('You can look around, but this workspace is read-only for you.')).toBeVisible();
     await expect(page.getByRole('button', { name: 'Publish' })).toBeDisabled();
     await expect(page.getByLabel('Config (JSON)')).toHaveAttribute('readonly', '');
@@ -21,6 +21,13 @@ test.describe('access and security', () => {
       headers: { Origin: new URL(page.url()).origin },
     });
     expect(res.status()).toBe(403);
+
+    // The demo's A/B test is visible with its settings, but nothing can be started, saved or deleted.
+    await page.getByRole('navigation', { name: 'Sections' }).getByRole('link', { name: 'A/B tests' }).click();
+    await page.getByRole('link', { name: 'Short quiz vs full quiz' }).click();
+    await expect(page.getByRole('heading', { name: 'Results' })).toBeVisible();
+    await expect(page.getByLabel('Name')).toBeDisabled();
+    await expect(page.getByRole('button', { name: /Start|Resume|Pause|Delete|Save/ })).toHaveCount(0);
   });
 
   test("another user's workspace and funnel look like they do not exist", async ({ page, browser }) => {

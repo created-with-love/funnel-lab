@@ -1,13 +1,14 @@
 'use client';
 
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 import { useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { api } from '@/lib/api';
 import { useWorkspace } from '@/lib/queries';
 
 export function AdminHeader({ ws }: { ws: string }) {
+  const section = usePathname().includes('/experiments') ? 'experiments' : 'funnels';
   const router = useRouter();
   const queryClient = useQueryClient();
   const { data: me, workspace } = useWorkspace(ws);
@@ -35,6 +36,14 @@ export function AdminHeader({ ws }: { ws: string }) {
           </Link>
           {workspace && <span className="muted small">{workspace.name}</span>}
           {workspace?.readOnly && <span className="badge badge-warn">read-only demo</span>}
+          <nav className="row small" aria-label="Sections" style={{ marginLeft: 12 }}>
+            <Link href={`/admin/${ws}`} aria-current={section === 'funnels' ? 'page' : undefined} className={section === 'funnels' ? 'nav-link nav-active' : 'nav-link'}>
+              Funnels
+            </Link>
+            <Link href={`/admin/${ws}/experiments`} aria-current={section === 'experiments' ? 'page' : undefined} className={section === 'experiments' ? 'nav-link nav-active' : 'nav-link'}>
+              A/B tests
+            </Link>
+          </nav>
         </div>
         <div className="row small">
           <span className="muted">{me?.email}</span>

@@ -64,3 +64,24 @@ export const fitnessQuizTemplate: FunnelDraft = {
     { from: 'email', to: 'paywall' },
   ],
 };
+
+/**
+ * The demo's A/B challenger: the same first step (a test needs it), then straight to the email and a paywall with
+ * different copy and colour. "Does a shorter quiz sell better?" is a classic funnel test.
+ */
+export const shortFitnessQuizTemplate: FunnelDraft = {
+  theme: { primary: '#0f766e', radius: 14 },
+  steps: [
+    fitnessQuizTemplate.steps[0]!,
+    { id: 'email', type: 'email', title: 'Where should we send your plan?', consentText: 'We will only email you about your plan.' },
+    {
+      ...(fitnessQuizTemplate.steps.find((s) => s.type === 'paywall') as Extract<FunnelDraft['steps'][number], { type: 'paywall' }>),
+      title: 'Your 10-minute plan is ready',
+      copy: { headline: 'Short workouts, real results. Start free today', cta: 'Start my free plan' },
+    },
+  ],
+  routes: [
+    { from: 'goal', to: 'email' },
+    { from: 'email', to: 'paywall' },
+  ],
+};

@@ -1,52 +1,82 @@
-import { expect, test } from '@playwright/test';
-import { WEB_URL } from '../env';
+import { expect, test, type Browser } from '@playwright/test';
 import { createFunnel, publish, signIn } from './helpers';
 
+/** A new visitor (own cookies) who allows analytics and answers the first step of the entry funnel. */
+async function visit(browser: Browser, path: string) {
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  await page.goto(path);
+  await page.getByRole('button', { name: 'Allow' }).click();
+  await page.getByRole('button', { name: 'Build muscle' }).click();
+  await page.waitForURL(/\/v\/1\/(focus|weight-info)$/);
+  const url = new URL(page.url()).pathname;
+  await context.close();
+  return url;
+}
+
 test.describe('A/B tests', () => {
-  test('an owner starts a paywall test; a visitor sees their variant and is counted in it', async ({ page, browser }) => {
+  test('an owner splits matching visitors between two funnels, reads the results, pauses and deletes the test', async ({ page, browser }) => {
     const ws = await signIn(page);
-    await createFunnel(page, 'AB quiz');
+    await createFunnel(page, 'AB entry');
+    await publish(page, 1);
+    await page.goto(`/admin/${ws}`);
+    await createFunnel(page, 'AB challenger');
     await publish(page, 1);
 
-    const card = page.locator('.card', { has: page.getByRole('heading', { name: /A\/B tests/ }) });
-    await card.getByLabel('Test key').fill('paywall-headline');
-    await card.getByLabel('Variant B headline').fill('Thousands started this week. Your turn.');
-    await card.getByLabel('Variant B button text').fill('Get my plan');
-    await card.getByRole('button', { name: 'Create draft' }).click();
-    const row = card.getByTestId('experiment-paywall-headline');
-    await row.getByRole('button', { name: 'Start' }).click();
-    await expect(row.getByText('running')).toBeVisible();
+    // List page → new test (A = entry funnel, B = challenger, 50/50) → its page.
+    await page.getByRole('navigation', { name: 'Sections' }).getByRole('link', { name: 'A/B tests' }).click();
+    await expect(page.getByText('No tests yet.')).toBeVisible();
+    await page.getByLabel('Name').fill('Entry vs challenger');
+    await page.getByLabel('Entry funnel (group A)').selectOption({ label: 'AB entry' });
+    await page.getByLabel('Challenger (group B)').selectOption({ label: 'AB challenger' });
+    await page.getByRole('button', { name: 'Create draft' }).click();
+    await expect(page.getByRole('heading', { name: 'Entry vs challenger' })).toBeVisible();
 
-    // A visitor who allowed analytics reaches the paywall.
-    const visitor = await browser.newPage();
-    await visitor.goto(`/${ws}/ab-quiz`);
-    await visitor.getByRole('button', { name: 'Allow' }).click();
-    const assigned = visitor.waitForResponse((r) => r.url().endsWith('/api/public/assign') && r.ok());
-    await visitor.goto(`/${ws}/ab-quiz/v/1/paywall`);
-    await assigned;
-    // The exposure goes out with the next batch, about a second later (a beacon: its body is not visible here).
-    const exposureSent = visitor.waitForRequest((r) => r.url().endsWith('/e'));
-    const visitorId = (await visitor.context().cookies()).find((c) => c.name === 'fl_vid')!.value;
-    const funnelId = page.url().split('/').pop()!;
-    const { experiment } = await (await visitor.request.post('/api/public/assign', { data: { funnelId, visitorId }, headers: { Origin: WEB_URL } })).json();
+    // Only visitors who came with utm_source=e2e take part.
+    await page.getByRole('checkbox', { name: 'UTM tag' }).check();
+    await page.getByLabel('UTM value').fill('e2e');
+    await page.getByRole('button', { name: 'Save settings' }).click();
+    await expect(page.getByRole('status').filter({ hasText: 'Saved' })).toBeVisible();
+    await page.getByRole('button', { name: '▶ Start test' }).click();
+    await expect(page.getByText('Running', { exact: true })).toBeVisible();
+    await expect(page.getByText('Pause the test to edit it')).toBeVisible();
 
-    // The page shows exactly the variant the server assigns to this visitor.
-    const [headline, cta] = experiment.variant === 'B' ? ['Thousands started this week. Your turn.', 'Get my plan'] : ['Get your plan and start today', 'Start my plan'];
-    await expect(visitor.getByText(headline)).toBeVisible();
-    await expect(visitor.getByRole('button', { name: cta })).toBeVisible();
-    await exposureSent;
-    await visitor.close();
+    // Without the tag: not in the test, the entry funnel goes on.
+    expect(await visit(browser, `/${ws}/ab-entry`)).toMatch(new RegExp(`^/${ws}/ab-entry/`));
+    // With the tag: half go on in the challenger, from its second step. New visitors until both groups showed up.
+    const seen = new Set<string>();
+    let participants = 0;
+    while (seen.size < 2 && participants < 20) {
+      const path = await visit(browser, `/${ws}/ab-entry?utm_source=e2e`);
+      seen.add(path.startsWith(`/${ws}/ab-challenger/`) ? 'B' : 'A');
+      participants++;
+    }
+    expect([...seen].sort()).toEqual(['A', 'B']);
 
-    // The admin counts one exposed visitor, in that arm.
-    const results = `/api/workspaces/${ws}/funnels/${funnelId}/experiments`;
-    await expect
-      .poll(async () => (await (await page.request.get(results)).json())[0].results.variants.find((v: { key: string }) => v.key === experiment.variant).visitors)
-      .toBe(1);
     await page.reload();
-    await expect(row.locator('tbody tr', { hasText: new RegExp(`^${experiment.variant}`) }).locator('td').nth(1)).toHaveText('1');
-    await expect(row.getByText(/Sample size: waiting|Do not call it yet/)).toBeVisible();
+    await expect(page.getByText(`${participants} participants`)).toBeVisible();
+    const rows = page.getByRole('table').locator('tbody tr');
+    await expect(rows).toHaveCount(2);
+    await expect(page.getByText(/Sample size: waiting|Do not call it yet/)).toBeVisible();
 
-    await row.getByRole('button', { name: 'Stop' }).click();
-    await expect(row.getByText('stopped')).toBeVisible();
+    // The list shows it running, and pauses / resumes it in place.
+    await page.getByRole('link', { name: '← A/B tests' }).click();
+    const row = page.getByTestId('test-Entry vs challenger');
+    await expect(row.getByText('Running')).toBeVisible();
+    await expect(row.getByText(`${participants}`, { exact: true })).toBeVisible();
+    await row.getByRole('button', { name: 'Pause Entry vs challenger' }).click();
+    await expect(row.getByText('Paused')).toBeVisible();
+    await row.getByRole('button', { name: 'Start Entry vs challenger' }).click();
+    await expect(row.getByText('Running')).toBeVisible();
+    await row.getByRole('button', { name: 'Pause Entry vs challenger' }).click();
+    await expect(row.getByText('Paused')).toBeVisible();
+
+    // Paused: groups are fixed, the rest can change; then delete.
+    await row.getByRole('link', { name: 'Entry vs challenger' }).click();
+    await expect(page.getByLabel('Group B share, percent')).toBeDisabled();
+    await expect(page.getByLabel('Name')).toBeEnabled();
+    page.once('dialog', (d) => void d.accept());
+    await page.getByRole('button', { name: 'Delete' }).click();
+    await expect(page.getByText('No tests yet.')).toBeVisible();
   });
 });

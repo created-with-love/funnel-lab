@@ -1,8 +1,8 @@
 'use client';
 
-import type { Assignment, CheckoutCreated, Plan } from '@funnel-lab/contracts';
+import type { CheckoutCreated, Plan } from '@funnel-lab/contracts';
 import { useEffect, useState } from 'react';
-import { existingVisitorId, getConsent, readAnswers, track, type Answers } from '@/lib/funnel-client';
+import { existingVisitorId, readAnswers, track, type Answers } from '@/lib/funnel-client';
 import { newTraceparent } from '@/lib/trace';
 import type { StepProps } from '@/lib/public-api';
 import styles from './funnel.module.css';
@@ -43,48 +43,8 @@ const forgetAttempt = (funnel: { id: string; version: number }): string | undefi
   }
 };
 
-/** Longer than this and the visitor sees the default copy and stays out of the test (no exposure is sent). */
-const ASSIGN_TIMEOUT_MS = 1500;
-
-/**
- * The copy to show: the default, or the variant of a running A/B test (ADR-005). Only visitors who allowed analytics
- * take part: without a visitor id there is nothing stable to assign by. The copy stays invisible (its space kept)
- * until the answer arrives, so nobody sees one variant flip into another.
- */
-function useVariantCopy(funnel: { id: string; version: number }, step: PaywallStep) {
-  const [copy, setCopy] = useState<Record<string, string> | null>(null);
-  useEffect(() => {
-    const visitorId = existingVisitorId();
-    if (!visitorId || getConsent() !== 'granted') return setCopy(step.copy);
-    const abort = new AbortController();
-    let unmounted = false;
-    const timeout = setTimeout(() => abort.abort(), ASSIGN_TIMEOUT_MS);
-    fetch('/api/public/assign', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ funnelId: funnel.id, visitorId }),
-      signal: abort.signal,
-    })
-      .then((res) => (res.ok ? (res.json() as Promise<Assignment>) : { experiment: null }))
-      .then(({ experiment }) => {
-        if (unmounted) return;
-        if (!experiment) return setCopy(step.copy);
-        setCopy({ ...step.copy, ...experiment.copy });
-        // Shown, so counted: this event is what puts the visitor into the test.
-        track(funnel, 'exposure', step.id, { experiment: experiment.id, variant: experiment.variant });
-      })
-      .catch(() => !unmounted && setCopy(step.copy)) // timeout or offline: the default copy, no exposure
-      .finally(() => clearTimeout(timeout));
-    return () => {
-      unmounted = true;
-      abort.abort();
-    };
-  }, [funnel, step]);
-  return copy;
-}
-
 export function Paywall({ funnel, step, answerLabels, emailStepId }: Props) {
-  const copy = useVariantCopy(funnel, step);
+  const copy = step.copy;
   const [plan, setPlan] = useState(() => (step.plans.find((p) => p.highlighted) ?? step.plans[0])!.id);
   const [answers, setAnswers] = useState<Answers | null>(null);
   const [typedEmail, setTypedEmail] = useState('');
@@ -150,10 +110,7 @@ export function Paywall({ funnel, step, answerLabels, emailStepId }: Props) {
         void startCheckout();
       }}
     >
-      {/* Rendered even when empty, so a variant that adds a headline does not push the plans down. */}
-      <p className={styles.body} style={copy ? undefined : { visibility: 'hidden' }}>
-        {(copy ?? step.copy)['headline'] ?? ''}
-      </p>
+      {copy['headline'] && <p className={styles.body}>{copy['headline']}</p>}
       {/* Fixed height: the answers appear after hydration without moving anything below (CLS = 0). */}
       <p className={styles.summary} aria-live="polite">
         {answers &&
@@ -182,8 +139,8 @@ export function Paywall({ funnel, step, answerLabels, emailStepId }: Props) {
         Email for your receipt
         <input type="email" required autoComplete="email" inputMode="email" value={typedEmail} onChange={(e) => setTypedEmail(e.target.value)} />
       </label>
-      <button className={styles.cta} disabled={busy} aria-label={copy ? undefined : 'Continue'}>
-        <span style={copy ? undefined : { visibility: 'hidden' }}>{busy ? 'Opening checkout…' : ((copy ?? step.copy)['cta'] ?? 'Continue')}</span>
+      <button className={styles.cta} disabled={busy}>
+        {busy ? 'Opening checkout…' : (copy['cta'] ?? 'Continue')}
       </button>
       <p className={styles.hint} role="status">
         {message}

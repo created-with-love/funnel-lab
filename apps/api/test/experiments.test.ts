@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import { bucket, pickByWeight } from '@funnel-lab/stats';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { RollupService } from '../src/analytics/rollup.service';
 import { WebhookProcessor } from '../src/payments/webhook-processor';
@@ -29,20 +28,10 @@ async function publishedFunnel(email = 'owner@example.com') {
   return { ws, cookie, funnelId, base: `/v1/workspaces/${ws}/funnels/${funnelId}` };
 }
 
-const abTest = {
-  key: 'paywall-copy',
-  variants: [
-    { key: 'A', weight: 50, copy: {} },
-    { key: 'B', weight: 50, copy: { headline: 'Your plan is ready. Start today.' } },
-  ],
-};
-
 function event(funnelId: string, visitorId: string, name: string, extra: object = {}) {
   return { id: randomUUID(), visitorId, funnelId, version: 1, name, occurredAt: new Date().toISOString(), ...extra };
 }
 const sendEvents = (events: object[]) => post('/v1/public/events').send({ events }).expect(202);
-const exposure = (funnelId: string, visitorId: string, experiment: string, variant: string) =>
-  event(funnelId, visitorId, 'exposure', { stepId: 'paywall', props: { experiment, variant } });
 
 /** A visitor buys with their visitor id: checkout → test card → webhook processed. */
 async function buy(funnelId: string, visitorId: string) {
@@ -63,93 +52,200 @@ async function buy(funnelId: string, visitorId: string) {
   }
 }
 
+/** Two published funnels from the same template (same first step): the entry funnel and a challenger. */
+async function twoFunnels() {
+  const entry = await publishedFunnel();
+  const created = await post(`/v1/workspaces/${entry.ws}/funnels`).set('Cookie', entry.cookie).send({ name: 'Quiz B', slug: 'quiz-b' }).expect(201);
+  await post(`/v1/workspaces/${entry.ws}/funnels/${created.body.id}/publish`).set('Cookie', entry.cookie).send({ revision: 0 }).expect(201);
+  const tests = `/v1/workspaces/${entry.ws}/experiments`;
+  const settings = (over: object = {}) => ({
+    name: 'Short vs long',
+    traffic: 100,
+    variants: [
+      { key: 'A', funnelId: entry.funnelId, weight: 50 },
+      { key: 'B', funnelId: created.body.id as string, weight: 50 },
+    ],
+    conditions: [],
+    ...over,
+  });
+  return { ...entry, challengerId: created.body.id as string, tests, settings };
+}
+
+const assign = (funnelId: string, visitorId: string, body: object = {}, country?: string) => {
+  const req = post('/v1/public/experiments/assign');
+  if (country) req.set('x-visitor-country', country);
+  return req.send({ funnelId, visitorId, answer: ['build-muscle'], ...body }).expect(200);
+};
+
 describe('experiments', () => {
-  it('lifecycle: draft → running (one per funnel) → stopped; assignment is deterministic and follows the status', async () => {
-    const { cookie, funnelId, base } = await publishedFunnel();
-    await post(`${base}/experiments`).set('Cookie', cookie).send({ ...abTest, variants: [{ key: 'A', weight: 50 }, { key: 'B', weight: 40 }] }).expect(422);
-    const exp = (await post(`${base}/experiments`).set('Cookie', cookie).send(abTest).expect(201)).body;
-    const other = (await post(`${base}/experiments`).set('Cookie', cookie).send({ ...abTest, key: 'other' }).expect(201)).body;
-    await post(`${base}/experiments`).set('Cookie', cookie).send(abTest).expect(409); // key taken
+  it('lifecycle: draft → running (one per entry funnel) ⇄ paused; edits and deletes follow the status', async () => {
+    const { cookie, funnelId, tests, settings } = await twoFunnels();
+    const as = (req: ReturnType<typeof post>) => req.set('Cookie', cookie);
+    await as(post(tests)).send(settings({ variants: [{ key: 'A', funnelId, weight: 50 }, { key: 'B', funnelId, weight: 40 }] })).expect(422);
+    const exp = (await as(post(tests)).send(settings()).expect(201)).body;
+    expect(exp).toMatchObject({ status: 'draft', participants: 0, entryStep: { id: 'goal' } });
+    const other = (await as(post(tests)).send(settings({ name: 'Other' })).expect(201)).body;
 
-    const visitorId = randomUUID();
-    const assign = () => post('/v1/public/assign').send({ funnelId, visitorId }).expect(200);
-    expect((await assign()).body).toEqual({ experiment: null }); // draft: nobody is in it
+    const visitor = randomUUID();
+    expect((await assign(funnelId, visitor)).body).toEqual({ experiment: null }); // draft: nobody is in it
+    expect((await ctx.http().get(`/v1/public/experiments/running?funnelId=${funnelId}`).expect(200)).body).toEqual({ running: false });
 
-    // Two starts at once on two tests: exactly one wins.
-    const starts = await Promise.all([exp, other].map((e) => post(`${base}/experiments/${e.id}/start`).set('Cookie', cookie)));
+    // Two starts at once on two tests of the same entry funnel: exactly one wins.
+    const starts = await Promise.all([exp, other].map((e) => as(post(`${tests}/${e.id}/start`))));
     expect(starts.map((r) => r.status).sort()).toEqual([200, 409]);
-    const running = starts.find((r) => r.status === 200)!.body;
+    const [runningId, otherId] = starts[0]!.status === 200 ? [exp.id, other.id] : [other.id, exp.id];
+    expect((await ctx.http().get(`/v1/public/experiments/running?funnelId=${funnelId}`).expect(200)).body).toEqual({ running: true });
 
-    const first = (await assign()).body.experiment;
-    expect(first.id).toBe(running.id);
-    expect((await assign()).body.experiment).toEqual(first); // same visitor, same variant
-    expect(first.variant).toBe('AB'[pickByWeight(bucket(visitorId, running.id), abTest.variants)]);
+    await as(ctx.http().patch(`${tests}/${runningId}`).set('Origin', ORIGIN)).send(settings({ traffic: 50 })).expect(409); // pause first
+    await as(ctx.http().delete(`${tests}/${runningId}`).set('Origin', ORIGIN)).expect(409);
+    await as(post(`${tests}/${runningId}/pause`)).expect(200);
+    // Paused: traffic and conditions may change, the groups may not (the sample would be mixed).
+    const edited = (await as(ctx.http().patch(`${tests}/${runningId}`).set('Origin', ORIGIN)).send(settings({ traffic: 50, conditions: [{ type: 'utm', param: 'utm_source', value: 'test' }] })).expect(200)).body;
+    expect(edited).toMatchObject({ status: 'paused', traffic: 50 });
+    const regrouped = settings({ variants: [{ key: 'A', funnelId, weight: 70 }, settings().variants[1]!] });
+    regrouped.variants[1] = { ...regrouped.variants[1]!, weight: 30 };
+    await as(ctx.http().patch(`${tests}/${runningId}`).set('Origin', ORIGIN)).send(regrouped).expect(409);
+    // A draft can change anything.
+    await as(ctx.http().patch(`${tests}/${otherId}`).set('Origin', ORIGIN)).send(regrouped).expect(200);
 
-    await post(`${base}/experiments/${running.id}/stop`).set('Cookie', cookie).expect(200);
-    await post(`${base}/experiments/${running.id}/start`).set('Cookie', cookie).expect(409); // a stopped test stays stopped
-    expect((await assign()).body).toEqual({ experiment: null });
+    const list = (await as(ctx.http().get(tests)).expect(200)).body as { id: string; status: string }[];
+    expect(list.map((e) => e.status).sort()).toEqual(['draft', 'paused']);
+    await as(ctx.http().delete(`${tests}/${runningId}`).set('Origin', ORIGIN)).expect(204);
+    await as(ctx.http().get(`${tests}/${runningId}`)).expect(404);
   });
 
-  it('an exposure puts the visitor into the test once; forged arms and tests that are not running are ignored', async () => {
-    const { cookie, funnelId, base } = await publishedFunnel();
-    const exp = (await post(`${base}/experiments`).set('Cookie', cookie).send(abTest).expect(201)).body;
-    const visitorId = randomUUID();
-    await sendEvents([exposure(funnelId, visitorId, exp.id, 'A')]); // draft: ignored
-    expect(await ctx.prisma.assignment.count()).toBe(0);
+  it('assignment: stored once, deterministic, by weight and traffic share; group B continues in its own funnel', async () => {
+    const { cookie, funnelId, challengerId, tests, settings } = await twoFunnels();
+    const exp = (await post(tests).set('Cookie', cookie).send(settings({ traffic: 60 })).expect(201)).body;
+    await post(`${tests}/${exp.id}/start`).set('Cookie', cookie).expect(200);
 
-    await post(`${base}/experiments/${exp.id}/start`).set('Cookie', cookie).expect(200);
-    const { variant } = (await post('/v1/public/assign').send({ funnelId, visitorId })).body.experiment;
-    const wrong = variant === 'A' ? 'B' : 'A';
-    await sendEvents([exposure(funnelId, visitorId, exp.id, wrong), exposure(funnelId, randomUUID(), randomUUID(), 'A')]);
-    expect(await ctx.prisma.assignment.count()).toBe(0);
-
-    await sendEvents([exposure(funnelId, visitorId, exp.id, variant), exposure(funnelId, visitorId, exp.id, variant)]);
-    await sendEvents([exposure(funnelId, visitorId, exp.id, variant)]);
-    expect(await ctx.prisma.assignment.findMany()).toMatchObject([{ visitorId, variant }]);
-
-    // A phone clock 4 minutes fast: the exposure is stored at server time, so a purchase right after it still counts.
-    const fast = randomUUID();
-    const arm = (await post('/v1/public/assign').send({ funnelId, visitorId: fast })).body.experiment.variant;
-    await sendEvents([{ ...exposure(funnelId, fast, exp.id, arm), occurredAt: new Date(Date.now() + 4 * 60_000).toISOString() }]);
-    expect((await ctx.prisma.assignment.findUniqueOrThrow({ where: { experimentId_visitorId: { experimentId: exp.id, visitorId: fast } } })).assignedAt.getTime()).toBeLessThanOrEqual(Date.now());
-
-    // One page shows one paywall: a batch stuffed with exposures for minted visitor ids is cut off.
-    const minted = await Promise.all(Array.from({ length: 10 }, async () => {
-      const v = randomUUID();
-      return exposure(funnelId, v, exp.id, (await post('/v1/public/assign').send({ funnelId, visitorId: v })).body.experiment.variant);
-    }));
-    expect((await sendEvents(minted)).body.accepted).toBe(2);
+    const groups = { A: 0, B: 0, none: 0 };
+    for (let i = 0; i < 300; i++) {
+      const visitor = randomUUID();
+      const { experiment } = (await assign(funnelId, visitor)).body;
+      groups[(experiment?.variant ?? 'none') as keyof typeof groups]++;
+      if (experiment?.variant === 'B') {
+        // The answer "build-muscle" leads from the shared first step to "focus" in the challenger's graph.
+        expect(experiment.next).toMatchObject({ funnelId: challengerId, slug: 'quiz-b', version: 1, stepId: 'focus' });
+      }
+      if (experiment?.variant === 'A') expect(experiment.next).toBeNull();
+      if (i < 20) expect((await assign(funnelId, visitor)).body).toEqual({ experiment }); // same answer again
+    }
+    expect(groups.none / 300).toBeGreaterThan(0.3); // ~40 % stay out
+    expect(groups.none / 300).toBeLessThan(0.5);
+    expect(Math.abs(groups.A - groups.B) / (groups.A + groups.B)).toBeLessThan(0.2);
+    expect(await ctx.prisma.assignment.count()).toBe(groups.A + groups.B);
   });
 
-  it('results: exposed visitors and their confirmed purchases per arm, compared with the control', async () => {
-    const { cookie, funnelId, base } = await publishedFunnel();
-    const exp = (await post(`${base}/experiments`).set('Cookie', cookie).send(abTest).expect(201)).body;
-    await post(`${base}/experiments/${exp.id}/start`).set('Cookie', cookie).expect(200);
+  it('conditions: UTM tag, country and first answer must all hold; a visitor already in the test keeps the group', async () => {
+    const { cookie, funnelId, tests, settings } = await twoFunnels();
+    const conditions = [
+      { type: 'utm', param: 'utm_source', value: 'test' },
+      { type: 'country', countries: ['US', 'CA'] },
+      { type: 'answer', optionIds: ['lose-weight'] },
+    ];
+    const exp = (await post(tests).set('Cookie', cookie).send(settings({ conditions })).expect(201)).body;
+    await post(`${tests}/${exp.id}/start`).set('Cookie', cookie).expect(200);
 
-    const visitors = Array.from({ length: 40 }, () => randomUUID());
-    const arms = await Promise.all(visitors.map(async (v) => (await post('/v1/public/assign').send({ funnelId, visitorId: v })).body.experiment.variant as string));
-    await Promise.all(visitors.map((v, i) => sendEvents([exposure(funnelId, v, exp.id, arms[i]!)]))); // one page, one batch
-    // Two buyers in B, none in A; plus one buyer who was never exposed (must not count anywhere).
-    const buyersB = visitors.filter((_, i) => arms[i] === 'B').slice(0, 2);
-    for (const v of [...buyersB, randomUUID()]) await buy(funnelId, v);
-
-    const [result] = (await ctx.http().get(`${base}/experiments`).set('Cookie', cookie).expect(200)).body;
-    const [a, b] = result.results.variants;
-    expect(a.visitors + b.visitors).toBe(40);
-    expect(a).toMatchObject({ key: 'A', purchases: 0, vsControl: null });
-    expect(b).toMatchObject({ key: 'B', purchases: 2, checkoutStarts: 2 });
-    expect(b.vsControl.diff).toBeCloseTo(2 / b.visitors, 10);
-    expect(b.vsControl.pValue).toBeGreaterThan(0.05); // 2 sales in 20 visitors proves nothing
-    expect(result.results.srmPValue).toBeGreaterThan(0.001);
-    expect(result.results.neededPerVariant).toBeNull(); // control has no sales yet: no baseline to plan from
+    const good = { answer: ['lose-weight'], utm: { utm_source: 'TEST' } };
+    const v = randomUUID();
+    expect((await assign(funnelId, v, good, 'US')).body.experiment).not.toBeNull();
+    expect((await assign(funnelId, randomUUID(), good)).body.experiment).toBeNull(); // unknown country
+    expect((await assign(funnelId, randomUUID(), good, 'DE')).body.experiment).toBeNull();
+    expect((await assign(funnelId, randomUUID(), { ...good, utm: {} }, 'US')).body.experiment).toBeNull();
+    expect((await assign(funnelId, randomUUID(), { ...good, answer: ['build-muscle'] }, 'US')).body.experiment).toBeNull();
+    // Already in: the stored group wins, whatever this request says.
+    expect((await assign(funnelId, v, {}, 'DE')).body.experiment).not.toBeNull();
+    expect(await ctx.prisma.assignment.count()).toBe(1);
   });
 
-  it('only owners of the workspace manage tests', async () => {
-    const { funnelId, base } = await publishedFunnel();
+  it('a start is refused until every funnel is published and opens with the same first step', async () => {
+    const { ws, cookie, funnelId, tests, settings } = await twoFunnels();
+    const draftOnly = (await post(`/v1/workspaces/${ws}/funnels`).set('Cookie', cookie).send({ name: 'Quiz C', slug: 'quiz-c' }).expect(201)).body;
+    const unpublished = (await post(tests).set('Cookie', cookie).send(settings({ variants: [{ key: 'A', funnelId, weight: 50 }, { key: 'B', funnelId: draftOnly.id, weight: 50 }] })).expect(201)).body;
+    expect((await post(`${tests}/${unpublished.id}/start`).set('Cookie', cookie).expect(409)).body.detail).toMatch(/publish "Quiz C"/);
+
+    // Quiz C changes its first step's options, then publishes: it can no longer share the first step.
+    const detail = (await ctx.http().get(`/v1/workspaces/${ws}/funnels/${draftOnly.id}`).set('Cookie', cookie).expect(200)).body;
+    const draft = structuredClone(detail.draft);
+    draft.steps[0].options[0].id = 'get-lean';
+    draft.routes = draft.routes.map((r: { when?: { optionId: string } }) => (r.when?.optionId === 'lose-weight' ? { ...r, when: { optionId: 'get-lean' } } : r));
+    const saved = (await ctx.http().patch(`/v1/workspaces/${ws}/funnels/${draftOnly.id}`).set('Origin', ORIGIN).set('Cookie', cookie).send({ draft, revision: detail.revision }).expect(200)).body;
+    await post(`/v1/workspaces/${ws}/funnels/${draftOnly.id}/publish`).set('Cookie', cookie).send({ revision: saved.revision }).expect(201);
+    expect((await post(`${tests}/${unpublished.id}/start`).set('Cookie', cookie).expect(409)).body.detail).toMatch(/same first step/);
+
+    // An answer condition must name an option the first step has.
+    const ghost = (await post(tests).set('Cookie', cookie).send(settings({ conditions: [{ type: 'answer', optionIds: ['fly'] }] })).expect(201)).body;
+    expect((await post(`${tests}/${ghost.id}/start`).set('Cookie', cookie).expect(409)).body.detail).toMatch(/options/);
+  });
+
+  it('results: assigned visitors and their confirmed purchases per group, compared with the control', async () => {
+    const { cookie, funnelId, challengerId, tests, settings } = await twoFunnels();
+    const exp = (await post(tests).set('Cookie', cookie).send(settings()).expect(201)).body;
+    await post(`${tests}/${exp.id}/start`).set('Cookie', cookie).expect(200);
+    const byGroup: Record<string, string[]> = { A: [], B: [] };
+    while (byGroup['A']!.length < 3 || byGroup['B']!.length < 3) {
+      const visitor = randomUUID();
+      const { experiment } = (await assign(funnelId, visitor)).body;
+      byGroup[experiment.variant]!.push(visitor);
+    }
+    await buy(funnelId, byGroup['A']![0]!); // A buys in the entry funnel
+    await buy(challengerId, byGroup['B']![0]!); // B buys in the challenger
+    await buy(challengerId, byGroup['B']![1]!);
+    await buy(funnelId, randomUUID()); // not in the test: not counted
+
+    const res = (await ctx.http().get(`${tests}/${exp.id}`).set('Cookie', cookie).expect(200)).body;
+    const [a, b] = res.results.variants;
+    expect(a).toMatchObject({ key: 'A', visitors: byGroup['A']!.length, purchases: 1, vsControl: null });
+    expect(b).toMatchObject({ key: 'B', visitors: byGroup['B']!.length, purchases: 2 });
+    expect(b.vsControl.pValue).toBeGreaterThan(0);
+    expect(res.participants).toBe(byGroup['A']!.length + byGroup['B']!.length);
+  });
+
+  it('a paused test admits nobody new, but its participants keep their group', async () => {
+    const { cookie, funnelId, tests, settings } = await twoFunnels();
+    const exp = (await post(tests).set('Cookie', cookie).send(settings({ variants: [{ key: 'A', funnelId, weight: 1 }, { ...settings().variants[1]!, weight: 99 }] })).expect(201)).body;
+    await post(`${tests}/${exp.id}/start`).set('Cookie', cookie).expect(200);
+    let inB = randomUUID();
+    while ((await assign(funnelId, inB)).body.experiment?.variant !== 'B') inB = randomUUID();
+    await post(`${tests}/${exp.id}/pause`).set('Cookie', cookie).expect(200);
+
+    // The entry funnel still asks (someone may be a participant), the participant goes on in B, a newcomer does not join.
+    expect((await ctx.http().get(`/v1/public/experiments/running?funnelId=${funnelId}`).expect(200)).body).toEqual({ running: true });
+    expect((await assign(funnelId, inB)).body.experiment).toMatchObject({ variant: 'B', next: { slug: 'quiz-b' } });
+    expect((await assign(funnelId, randomUUID())).body).toEqual({ experiment: null });
+    expect(await ctx.prisma.assignment.count()).toBe(1);
+  });
+
+  it('a funnel in an active test cannot publish a different first step', async () => {
+    const { ws, cookie, challengerId, tests, settings } = await twoFunnels();
+    const exp = (await post(tests).set('Cookie', cookie).send(settings()).expect(201)).body;
+    await post(`${tests}/${exp.id}/start`).set('Cookie', cookie).expect(200);
+    const base = `/v1/workspaces/${ws}/funnels/${challengerId}`;
+    const detail = (await ctx.http().get(base).set('Cookie', cookie).expect(200)).body;
+    const edit = async (change: (draft: any) => void) => {
+      const current = (await ctx.http().get(base).set('Cookie', cookie).expect(200)).body;
+      const draft = structuredClone(current.draft);
+      change(draft);
+      return (await ctx.http().patch(base).set('Origin', ORIGIN).set('Cookie', cookie).send({ draft, revision: current.revision }).expect(200)).body.revision as number;
+    };
+    // Other steps may change; the first step's wording too (ids and type stay).
+    let revision = await edit((d) => (d.steps[0].title = 'What brings you here?'));
+    await post(`${base}/publish`).set('Cookie', cookie).send({ revision }).expect(201);
+    revision = await edit((d) => d.steps[0].options.pop());
+    expect((await post(`${base}/publish`).set('Cookie', cookie).send({ revision }).expect(409)).body.detail).toMatch(/Short vs long/);
+    expect(detail.publishedVersion).toBe(1);
+  });
+
+  it('only owners of the workspace see and manage its tests', async () => {
+    const { cookie, tests, settings } = await twoFunnels();
+    const exp = (await post(tests).set('Cookie', cookie).send(settings()).expect(201)).body;
     const stranger = await signIn(ctx.http, 'stranger@example.com');
-    await ctx.http().get(`${base}/experiments`).set('Cookie', stranger).expect(404);
+    await ctx.http().get(tests).set('Cookie', stranger).expect(404);
+    await post(`${tests}/${exp.id}/start`).set('Cookie', stranger).expect(404);
+    // Their own workspace cannot point a test at someone else's funnels.
     const strangerWs = (await ctx.http().get('/v1/me').set('Cookie', stranger)).body.workspaces[0].slug;
-    await post(`/v1/workspaces/${strangerWs}/funnels/${funnelId}/experiments`).set('Cookie', stranger).send(abTest).expect(404);
+    await post(`/v1/workspaces/${strangerWs}/experiments`).set('Cookie', stranger).send(settings()).expect(400);
   });
 });
 

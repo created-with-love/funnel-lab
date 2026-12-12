@@ -1,6 +1,6 @@
 'use client';
 
-import type { DailyStats, Experiment, FunnelDetail, FunnelStats, FunnelSummary, Me } from '@funnel-lab/contracts';
+import type { DailyStats, Experiment, ExperimentSummary, FunnelDetail, FunnelStats, FunnelSummary, Me } from '@funnel-lab/contracts';
 import { useQuery } from '@tanstack/react-query';
 import { api } from './api';
 
@@ -8,6 +8,7 @@ export const keys = {
   me: ['me'] as const,
   funnels: (ws: string) => ['workspaces', ws, 'funnels'] as const,
   funnel: (ws: string, id: string) => ['workspaces', ws, 'funnels', id] as const,
+  experiments: (ws: string) => ['workspaces', ws, 'experiments'] as const,
 };
 
 export const useMe = () => useQuery({ queryKey: keys.me, queryFn: () => api<Me>('/me') });
@@ -30,12 +31,13 @@ export const useDailyStats = (ws: string, id: string, enabled: boolean) =>
     refetchInterval: 60_000,
   });
 
-export const useExperiments = (ws: string, id: string) =>
-  useQuery({
-    queryKey: [...keys.funnel(ws, id), 'experiments'] as const,
-    queryFn: () => api<Experiment[]>(`/workspaces/${ws}/funnels/${id}/experiments`),
-    refetchInterval: 30_000,
-  });
+/** A/B tests of the workspace, with their status and participants. Refreshed every 30 s. */
+export const useExperiments = (ws: string) =>
+  useQuery({ queryKey: keys.experiments(ws), queryFn: () => api<ExperimentSummary[]>(`/workspaces/${ws}/experiments`), refetchInterval: 30_000 });
+
+/** One test with its results. Refreshed every 30 s while open. */
+export const useExperiment = (ws: string, id: string) =>
+  useQuery({ queryKey: [...keys.experiments(ws), id] as const, queryFn: () => api<Experiment>(`/workspaces/${ws}/experiments/${id}`), refetchInterval: 30_000 });
 
 export const useFunnel = (ws: string, id: string) =>
   useQuery({ queryKey: keys.funnel(ws, id), queryFn: () => api<FunnelDetail>(`/workspaces/${ws}/funnels/${id}`) });

@@ -7,7 +7,6 @@ import { useParams } from 'next/navigation';
 import { useMemo, useState } from 'react';
 import { AdminHeader } from '@/components/admin-header';
 import { FunnelOutline } from '@/components/funnel-outline';
-import { ExperimentsCard } from '@/components/experiments-card';
 import { FunnelStatsCard } from '@/components/funnel-stats';
 import { api, ApiError } from '@/lib/api';
 import { keys, useFunnel, useWorkspace } from '@/lib/queries';
@@ -161,7 +160,10 @@ function Editor({ ws, funnel, canEdit, onReload }: { ws: string; funnel: FunnelD
             {result.kind === 'graph' && issues.length > 0 && <p className="muted small">Drafts with graph issues can be saved but not published.</p>}
           </div>
           <FunnelStatsCard ws={ws} id={funnel.id} live={funnel.publishedVersion !== null} />
-          <ExperimentsCard ws={ws} id={funnel.id} live={funnel.publishedVersion !== null} canEdit={canEdit} />
+          <div className="card row" style={{ justifyContent: 'space-between' }}>
+            <span className="small muted">A/B tests split visitors between funnels of the workspace.</span>
+            <Link className="btn" href={`/admin/${ws}/experiments`}>A/B tests →</Link>
+          </div>
           {result.kind === 'graph' && (
             <div className="card stack">
               <h3>Outline</h3>
