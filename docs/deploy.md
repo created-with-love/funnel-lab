@@ -84,7 +84,7 @@ flowchart LR
 
 - [ ] `https://<vercel>/demo/fitness-quiz` відкривається; воронка проходиться до пейволу.
 - [ ] Оплата тестовою карткою → «You're in!» (через 1–2 с, або до хвилини, якщо API прокидався).
-- [ ] `/admin/login` → «Look around the read-only demo» → видно воронку, статистику, A/B-картку; змінити нічого не можна.
+- [ ] `/admin/demo` без сесії → відкривається власна копія демо (`/admin/try-…`), у ній можна поставити тест на паузу й змінити воронку.
 - [ ] Форма входу за email відповідає «Email sign-in is not available on this demo yet».
 - [ ] `GET /readyz` на Render — `ok`; `GET https://<vercel>/api/ops/queues` з `OPS_TOKEN` — `outbox.pending` і
       `webhooks.dead` нульові.

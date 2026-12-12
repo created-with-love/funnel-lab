@@ -42,14 +42,17 @@ test.describe('demo sandbox', () => {
     await expect(page.getByRole('main').getByRole('status')).toHaveText('Saved');
   });
 
-  test('from the read-only demo, one click makes an editable copy; new groups start a test over', async ({ page }) => {
-    await page.goto('/admin/login');
-    await page.getByRole('button', { name: 'Look around the read-only demo' }).click();
-    await page.waitForURL('**/admin/demo');
-    await page.getByRole('navigation', { name: 'Sections' }).getByRole('link', { name: 'A/B tests' }).click();
-    await page.waitForURL('**/admin/demo/experiments'); // the copy opens on the section you are on
-    await page.getByRole('button', { name: 'Make my editable copy' }).click();
+  test('the /admin/demo link opens your own copy on the same section; new groups start a test over', async ({ page }) => {
+    await page.goto('/admin/demo/experiments');
     await page.waitForURL(/\/admin\/try-[0-9a-f]+\/experiments$/);
+    // The same link again lands in the copy you already have.
+    const copy = new URL(page.url()).pathname;
+    await page.goto('/admin/demo/experiments');
+    await page.waitForURL(`**${copy}`);
+    await page.request.post('/api/auth/demo', { headers: { Origin: new URL(page.url()).origin } }); // a shared-demo session
+    await page.goto('/admin/demo');
+    await page.waitForURL(/\/admin\/try-[0-9a-f]+$/); // that session had no copy yet: a new one
+    await page.goto(`${new URL(page.url()).pathname}/experiments`);
 
     await page.getByRole('button', { name: 'Pause Short quiz vs full quiz' }).click();
     await page.getByRole('link', { name: 'Short quiz vs full quiz' }).click();

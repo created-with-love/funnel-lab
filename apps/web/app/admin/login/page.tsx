@@ -2,7 +2,7 @@
 
 import { MagicLinkRequest } from '@funnel-lab/contracts';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { Suspense, useState, type FormEvent } from 'react';
+import { Suspense, useEffect, useRef, useState, type FormEvent } from 'react';
 import { api, ApiError } from '@/lib/api';
 
 function LoginForm() {
@@ -37,23 +37,22 @@ function LoginForm() {
     setBusy(true);
     try {
       const { workspace } = await api<{ workspace: string }>('/auth/sandbox', { method: 'POST' });
-      router.replace(`/admin/${workspace}`);
+      router.replace(next.startsWith('/admin/demo/experiments') ? `/admin/${workspace}/experiments` : `/admin/${workspace}`);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Demo is unavailable');
       setBusy(false);
     }
   }
 
-  async function demo() {
-    setBusy(true);
-    try {
-      await api('/auth/demo', { method: 'POST' });
-      router.replace('/admin');
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Demo is unavailable');
-      setBusy(false);
+  // /admin/demo is the link we hand out: arriving there signed out goes straight into a fresh copy of the demo.
+  const autoDemo = /^\/admin\/demo(\/|$)/.test(next);
+  const started = useRef(false);
+  useEffect(() => {
+    if (autoDemo && !started.current) {
+      started.current = true;
+      void sandbox();
     }
-  }
+  });
 
   return (
     <main className="container" style={{ maxWidth: 440, paddingTop: 80 }}>
@@ -87,9 +86,6 @@ function LoginForm() {
             A private copy with two funnels and a running A/B test. Change anything; it is deleted after 24 hours.
           </p>
         </div>
-        <button className="btn" onClick={demo} disabled={busy}>
-          Look around the read-only demo
-        </button>
       </div>
     </main>
   );

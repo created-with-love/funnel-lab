@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useQueryClient } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api } from '@/lib/api';
 import { useWorkspace } from '@/lib/queries';
 
@@ -17,19 +17,35 @@ export function AdminHeader({ ws, wide = false }: { ws: string; wide?: boolean }
   const [error, setError] = useState<string | null>(null);
 
   const [copying, setCopying] = useState(false);
-  /** From the read-only demo to a personal copy of it, on the same section (ids differ between copies). */
+  const sectionOf = (slug: string) => (section === 'experiments' ? `/admin/${slug}/experiments` : `/admin/${slug}`); // ids differ between copies
+  /** From the shared demo to a personal copy of it with full rights, on the same section. */
   async function makeCopy() {
     setError(null);
     setCopying(true);
     try {
       const { workspace: copy } = await api<{ workspace: string }>('/auth/sandbox', { method: 'POST' });
       queryClient.clear();
-      router.push(section === 'experiments' ? `/admin/${copy}/experiments` : `/admin/${copy}`);
+      router.replace(sectionOf(copy));
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not make a copy');
       setCopying(false);
     }
   }
+
+  // Visitors never stay in the shared read-only demo (/admin/demo is the link we hand out): they are taken to their own
+  // copy, made now or the one they already have. Signed-in users of real workspaces are left alone.
+  const redirected = useRef(false);
+  useEffect(() => {
+    if (redirected.current || !me || ws !== 'demo') return;
+    const own = me.workspaces.find((w) => w.expiresAt && new Date(w.expiresAt) > new Date());
+    if (own) {
+      redirected.current = true;
+      router.replace(sectionOf(own.slug));
+    } else if (workspace?.readOnly) {
+      redirected.current = true;
+      void makeCopy();
+    }
+  });
 
   async function logout() {
     setError(null);
@@ -77,12 +93,14 @@ export function AdminHeader({ ws, wide = false }: { ws: string; wide?: boolean }
       {workspace?.readOnly && (
         <div style={{ background: '#fff4e5', borderTop: '1px solid #f5dfb8' }}>
           <div className="container row" style={{ ...width, justifyContent: 'space-between', paddingBlock: 10 }}>
-            <span className="small" style={{ color: '#6b4300' }}>
-              This shared demo is read-only, so the buttons below are off. Make your own copy to create, edit, start and pause anything.
+            <span className="small" style={{ color: '#6b4300' }} role="status">
+              {copying ? 'Opening your own copy of the demo: change anything there, nobody else sees it…' : 'This shared demo is read-only.'}
             </span>
-            <button className="btn btn-primary" onClick={makeCopy} disabled={copying}>
-              {copying ? 'Making your copy…' : 'Make my editable copy'}
-            </button>
+            {!copying && (
+              <button className="btn btn-primary" onClick={makeCopy}>
+                Make my editable copy
+              </button>
+            )}
           </div>
         </div>
       )}

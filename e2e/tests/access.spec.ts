@@ -3,34 +3,15 @@ import { WEB_URL } from '../env';
 import { createFunnel, signIn, uniqueEmail } from './helpers';
 
 test.describe('access and security', () => {
-  test('the read-only demo lets you look but not change anything', async ({ page }) => {
-    await page.goto('/admin/login');
-    await page.getByRole('button', { name: 'Look around the read-only demo' }).click();
-    await page.waitForURL('**/admin/demo');
-    await expect(page.getByText('read-only demo')).toBeVisible();
-    await expect(page.getByLabel('New funnel')).toHaveCount(0);
-
-    await page.getByRole('link', { name: /\/fitness-quiz ·/ }).click();
-    await expect(page.getByText('You can look around, but this workspace is read-only for you.')).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Publish' })).toBeDisabled();
-    await expect(page.getByLabel('Config (JSON)')).toHaveAttribute('readonly', '');
-
-    // Even a hand-made request is refused by the API.
-    const res = await page.request.post('/api/workspaces/demo/funnels', {
-      data: { name: 'Hack', slug: 'hack' },
-      headers: { Origin: new URL(page.url()).origin },
-    });
+  test('the shared demo workspace stays read-only: the API refuses writes from its viewer session', async ({ page }) => {
+    // Visitors are taken to their own copy (sandbox.spec.ts); the shared one must still be safe from hand-made requests.
+    const origin = { Origin: WEB_URL };
+    expect((await page.request.post('/api/auth/demo', { headers: origin })).status()).toBe(204);
+    expect((await page.request.get('/api/workspaces/demo/funnels')).status()).toBe(200);
+    const res = await page.request.post('/api/workspaces/demo/funnels', { data: { name: 'Hack', slug: 'hack' }, headers: origin });
     expect(res.status()).toBe(403);
-
-    // The demo's A/B test is visible with its settings, but nothing can be started, saved or deleted.
-    await page.getByRole('navigation', { name: 'Sections' }).getByRole('link', { name: 'A/B tests' }).click();
-    await page.getByRole('link', { name: 'Short quiz vs full quiz' }).click();
-    await expect(page.getByRole('heading', { name: 'Results' })).toBeVisible();
-    await expect(page.getByLabel('Name')).toBeDisabled();
-    // The controls are shown but switched off; the banner offers an editable copy instead.
-    for (const button of await page.getByRole('main').getByRole('button', { name: /Start|Resume|Pause|Delete|Save/ }).all()) await expect(button).toBeDisabled();
-    await expect(page.getByRole('main').getByRole('button', { name: /Resume|Pause/ })).toBeVisible(); // global setup pauses it
-    await expect(page.getByRole('button', { name: 'Make my editable copy' })).toBeVisible();
+    const [test] = await (await page.request.get('/api/workspaces/demo/experiments')).json();
+    expect((await page.request.post(`/api/workspaces/demo/experiments/${test.id}/start`, { headers: origin })).status()).toBe(403);
   });
 
   test("another user's workspace and funnel look like they do not exist", async ({ page, browser }) => {

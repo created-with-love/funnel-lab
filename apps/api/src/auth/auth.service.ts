@@ -121,7 +121,8 @@ export class AuthService {
       // Any other session is replaced by the sandbox one: end it rather than leave it valid behind the new cookie.
       await this.destroySession(currentToken);
     }
-    const quota = await this.limiter.consume(`sandbox:${hashToken(ip)}`, SANDBOXES_PER_IP_PER_DAY, 24 * 3600_000);
+    // Off on a developer's machine, where one IP tries the demo again and again; on in tests and production.
+    const quota = this.env.NODE_ENV === 'development' ? { blocked: false } : await this.limiter.consume(`sandbox:${hashToken(ip)}`, SANDBOXES_PER_IP_PER_DAY, 24 * 3600_000);
     if (quota.blocked) throw new ServiceUnavailableException('You have made enough demo workspaces for today. Try the read-only demo.');
     const alive = await this.prisma.workspace.count({ where: { expiresAt: { gt: new Date() } } });
     if (alive >= MAX_SANDBOXES) {
