@@ -71,9 +71,10 @@ test.describe('A/B tests', () => {
     await row.getByRole('button', { name: 'Pause Entry vs challenger' }).click();
     await expect(row.getByText('Paused')).toBeVisible();
 
-    // Paused: groups are fixed, the rest can change; then delete.
+    // Paused: everything can change (new groups would start it over); then delete.
     await row.getByRole('link', { name: 'Entry vs challenger' }).click();
-    await expect(page.getByLabel('Group B share, percent')).toBeDisabled();
+    await expect(page.getByText('Paused', { exact: true })).toBeVisible();
+    await expect(page.getByLabel('Group B share, percent')).toBeEnabled();
     await expect(page.getByLabel('Name')).toBeEnabled();
     page.once('dialog', (d) => void d.accept());
     await page.getByRole('button', { name: 'Delete' }).click();

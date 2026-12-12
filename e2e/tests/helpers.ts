@@ -36,11 +36,11 @@ export async function editConfig(page: Page, change: (draft: any) => void) {
 
 export async function saveDraft(page: Page) {
   await page.getByRole('button', { name: 'Save draft' }).click();
-  await expect(page.getByRole('status')).toHaveText('Saved');
+  await expect(page.getByRole('main').getByRole('status')).toHaveText('Saved');
 }
 
 export async function publish(page: Page, version: number) {
   await page.getByRole('button', { name: 'Publish' }).click();
-  await expect(page.getByRole('status')).toHaveText(`Published version ${version}`);
+  await expect(page.getByRole('main').getByRole('status')).toHaveText(`Published version ${version}`);
   await expect(page.getByText(`v${version} live`)).toBeVisible();
 }

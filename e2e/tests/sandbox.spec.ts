@@ -39,7 +39,7 @@ test.describe('demo sandbox', () => {
     await expect(page.getByRole('button', { name: 'Save draft' })).toBeDisabled();
     await config(page).fill(good);
     await page.getByRole('button', { name: 'Save draft' }).click();
-    await expect(page.getByRole('status')).toHaveText('Saved');
+    await expect(page.getByRole('main').getByRole('status')).toHaveText('Saved');
   });
 
   test('from the read-only demo, one click makes an editable copy; new groups start a test over', async ({ page }) => {
@@ -47,6 +47,7 @@ test.describe('demo sandbox', () => {
     await page.getByRole('button', { name: 'Look around the read-only demo' }).click();
     await page.waitForURL('**/admin/demo');
     await page.getByRole('navigation', { name: 'Sections' }).getByRole('link', { name: 'A/B tests' }).click();
+    await page.waitForURL('**/admin/demo/experiments'); // the copy opens on the section you are on
     await page.getByRole('button', { name: 'Make my editable copy' }).click();
     await page.waitForURL(/\/admin\/try-[0-9a-f]+\/experiments$/);
 
