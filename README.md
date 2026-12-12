@@ -4,8 +4,9 @@ Build subscription quiz funnels, take payments in a sandbox and run A/B tests wi
 A full-stack portfolio project: **Next.js 16 · NestJS 12 · PostgreSQL · Redis · BullMQ · Prisma · zod**.
 
 > **Status: week 4 of 4.** Funnels, payments in a sandbox, A/B tests, end-to-end traces and a load test are done.
-> The public demo (Vercel + Render + Neon, free tiers) is described in code and checked in production mode:
-> [docs/deploy.md](docs/deploy.md).
+> **Live demo:** https://funnel-lab-nine.vercel.app/demo/fitness-quiz · admin: https://funnel-lab-nine.vercel.app/admin/login
+> → «Look around the read-only demo». Free tiers (Vercel + Render + Neon): the first admin request after a quiet spell
+> can take up to a minute while the API wakes up. How it is deployed: [docs/deploy.md](docs/deploy.md).
 >
 > 📐 **How it all works and why: [docs/architecture.md](docs/architecture.md)** · plan: [docs/SPEC.md](docs/SPEC.md)
 
@@ -178,4 +179,4 @@ pnpm build
 | ✅ 1½ | Redis cache, BullMQ + transactional outbox, worker process, rate limits in Redis, security headers |
 | ✅ 2 | Public funnel renderer (ISR + prefetch of the next steps), version pinning, event ingestion, consent, CSP, Lighthouse budgets, step stats |
 | ✅ 3 | Payments (FakeProvider, Paddle adapter when a sandbox is available), idempotent checkout, webhook inbox with retries, subscription state machine, runbook |
-| ◐ 4 | ✅ A/B tests, rollup, dashboard with z-test and SRM check, OpenTelemetry, k6, deploy config (Vercel + Render + Neon) · next: going live |
+| ◐ 4 | ✅ A/B tests, rollup, dashboard with z-test and SRM check, OpenTelemetry, k6, live demo on Vercel + Render + Neon |

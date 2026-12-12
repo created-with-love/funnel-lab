@@ -22,9 +22,11 @@ services:
       # The worker runs inside the API process (free plan). Jobs wait in the Postgres outbox while the service sleeps.
       - key: EMBEDDED_WORKER
         value: "true"
-      # Client → Vercel rewrite → Render load balancer → API. Check after the first deploy: GET /v1/ops/client-ip.
+      # Measured on the live demo (GET /api/ops/client-ip): X-Forwarded-For arrives as
+      # client, Vercel egress, Cloudflare (in front of Render), Render load balancer → 4 hops to trust.
+      # Vercel overwrites X-Forwarded-For and EDGE_PROXY_SECRET keeps everyone else out, so the client entry is genuine.
       - key: TRUST_PROXY_HOPS
-        value: "2"
+        value: "4"
       # The embedded worker has its own pool of this size too (webhooks: 4 jobs × up to 2 connections + relay + rollup).
       - key: DATABASE_POOL_SIZE
         value: "10"

@@ -64,7 +64,9 @@ flowchart LR
    ```
    `ip` має збігатися з вашою публічною IP (Vercel перезаписує `X-Forwarded-For`, тож підробити його через web не
    вийде). Якщо там адреса Vercel чи внутрішня адреса — `TRUST_PROXY_HOPS` замалий, збільшити на 1 і повторити.
-   Значення за замовчуванням — 2 (Vercel → балансувальник Render).
+   Значення в `render.yaml` — 4, виміряне на живому демо: `X-Forwarded-For` приходить як
+   «клієнт, Vercel, Cloudflare (стоїть перед Render), балансувальник Render». Апріорна оцінка «2» виявилась хибною,
+   тому цей крок не пропускати: Render чи Vercel можуть змінити свою інфраструктуру.
 3. Перевірити, що прямий доступ до API закритий:
    ```bash
    curl -s -o /dev/null -w '%{http_code}\n' -X POST -H 'X-Forwarded-For: 6.6.6.6' https://<render>/v1/auth/demo   # 403
