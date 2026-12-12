@@ -1,6 +1,7 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { Inject, Injectable, Logger, ServiceUnavailableException, UnauthorizedException } from '@nestjs/common';
 import { ENV, type Env } from '../config/env';
+import { createDemoContent, MAX_SANDBOXES, SANDBOX_EMAIL_DOMAIN, SANDBOX_TTL_MS, SANDBOXES_PER_IP_PER_DAY } from '../demo/demo-content';
 import { Prisma } from '../generated/prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import type { AuthUser } from '../common/http';
@@ -102,6 +103,50 @@ export class AuthService {
     return this.createSession(demo.id, 1);
   }
 
+  /**
+   * A personal demo sandbox: a throwaway user owning a fresh copy of the demo (funnels and a running A/B test), so a
+   * reviewer can create, edit, start and pause without touching anyone else's demo. Deleted after a day.
+   */
+  async sandboxSession(ip: string, currentToken?: string): Promise<{ sessionToken: string; expiresAt: Date; workspace: string }> {
+    if (currentToken) {
+      // Clicked again: back to the sandbox this browser already has, instead of another one.
+      const session = await this.prisma.session.findUnique({
+        where: { tokenHash: hashToken(currentToken) },
+        include: { user: { include: { memberships: { include: { workspace: true } } } } },
+      });
+      const own = session && session.expiresAt > new Date() && session.user.email.endsWith(SANDBOX_EMAIL_DOMAIN)
+        ? session.user.memberships.find((m) => m.workspace.expiresAt && m.workspace.expiresAt > new Date())
+        : undefined;
+      if (own) return { sessionToken: currentToken, expiresAt: session!.expiresAt, workspace: own.workspace.slug };
+      // Any other session is replaced by the sandbox one: end it rather than leave it valid behind the new cookie.
+      await this.destroySession(currentToken);
+    }
+    const quota = await this.limiter.consume(`sandbox:${hashToken(ip)}`, SANDBOXES_PER_IP_PER_DAY, 24 * 3600_000);
+    if (quota.blocked) throw new ServiceUnavailableException('You have made enough demo workspaces for today. Try the read-only demo.');
+    const alive = await this.prisma.workspace.count({ where: { expiresAt: { gt: new Date() } } });
+    if (alive >= MAX_SANDBOXES) {
+      throw new ServiceUnavailableException('Too many demo workspaces right now. Try again later, or look around the read-only demo.');
+    }
+    const expiresAt = new Date(Date.now() + SANDBOX_TTL_MS);
+    const { user, workspace } = await this.prisma.$transaction(async (tx) => {
+      const user = await tx.user.create({ data: { email: `sandbox-${randomUUID()}${SANDBOX_EMAIL_DOMAIN}` } });
+      const workspace = await tx.workspace.create({
+        data: {
+          name: 'Your demo workspace',
+          slug: `try-${randomBytes(4).toString('hex')}`,
+          expiresAt,
+          members: { create: { userId: user.id, role: 'owner' } },
+        },
+      });
+      await createDemoContent(tx, workspace.id);
+      return { user, workspace };
+    });
+    // The session ends with the sandbox.
+    const sessionToken = newToken();
+    await this.prisma.session.create({ data: { tokenHash: hashToken(sessionToken), userId: user.id, expiresAt } });
+    return { sessionToken, expiresAt, workspace: workspace.slug };
+  }
+
   async createSession(userId: string, ttlDays = this.env.SESSION_TTL_DAYS) {
     const sessionToken = newToken();
     const expiresAt = new Date(Date.now() + ttlDays * 24 * 3600 * 1000);
@@ -136,6 +181,7 @@ export class AuthService {
         slug: m.workspace.slug,
         role: m.role,
         readOnly: m.workspace.readOnly,
+        expiresAt: m.workspace.expiresAt?.toISOString() ?? null,
       })),
     };
   }

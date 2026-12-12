@@ -21,7 +21,7 @@ export class AuthController {
   @HttpCode(202)
   async requestLink(@Body(new ZodPipe(MagicLinkRequest)) body: MagicLinkRequest) {
     if (!this.env.EMAIL_SIGN_IN) {
-      throw new ServiceUnavailableException('Email sign-in is not available on this demo yet. Use the read-only demo below.');
+      throw new ServiceUnavailableException('Email sign-in is not available on this demo yet. Try the demo below.');
     }
     const { link } = await this.auth.requestMagicLink(body.email);
     // Until email delivery exists, development and test hand the link back so the flow is testable.
@@ -46,6 +46,18 @@ export class AuthController {
   async demo(@Res({ passthrough: true }) res: Response) {
     const session = await this.auth.demoSession();
     this.setCookie(res, session.sessionToken, session.expiresAt);
+  }
+
+  /** A personal sandbox copy of the demo, owned by a throwaway user: everything can be changed there. */
+  @Public()
+  @Throttle({ default: { limit: 3, ttl: 60_000 } })
+  @Post('auth/sandbox')
+  @HttpCode(200)
+  async sandbox(@Req() req: AppRequest, @Res({ passthrough: true }) res: Response) {
+    const token: unknown = req.cookies?.[SESSION_COOKIE];
+    const session = await this.auth.sandboxSession(req.ip ?? 'unknown', isTokenShaped(token) ? token : undefined);
+    this.setCookie(res, session.sessionToken, session.expiresAt);
+    return { workspace: session.workspace };
   }
 
   @Public()

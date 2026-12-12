@@ -6,14 +6,16 @@ import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { useMemo, useState } from 'react';
 import { AdminHeader } from '@/components/admin-header';
-import { FunnelOutline } from '@/components/funnel-outline';
-import { FunnelStatsCard } from '@/components/funnel-stats';
+import { FunnelTestsCard } from '@/components/funnel-editor/funnel-tests';
+import { JsonEditor, lineOfPath, syntaxErrorLine } from '@/components/funnel-editor/json-editor';
+import { StepForm } from '@/components/funnel-editor/step-form';
+import { ViewsCard } from '@/components/funnel-editor/views';
 import { api, ApiError } from '@/lib/api';
 import { keys, useFunnel, useWorkspace } from '@/lib/queries';
 
 type Check =
   | { kind: 'json'; message: string }
-  | { kind: 'shape'; issues: GraphIssue[] }
+  | { kind: 'shape'; json: unknown; issues: GraphIssue[] }
   | { kind: 'graph'; draft: FunnelDraft; issues: GraphIssue[] };
 
 /** Runs the same checks as the API: JSON → shape (can be saved) → graph (can be published). */
@@ -26,12 +28,38 @@ function check(text: string): Check {
   }
   const parsed = FunnelDraft.safeParse(json);
   if (!parsed.success) {
-    return { kind: 'shape', issues: parsed.error.issues.map((i) => ({ path: i.path.map((p) => (typeof p === 'symbol' ? String(p) : p)), message: i.message })) };
+    return { kind: 'shape', json, issues: parsed.error.issues.map((i) => ({ path: i.path.map((p) => (typeof p === 'symbol' ? String(p) : p)), message: i.message })) };
   }
   return { kind: 'graph', draft: parsed.data, issues: validateFunnelGraph(parsed.data) };
 }
 
 const formatPath = (path: (string | number)[]) => path.join('.') || 'config';
+
+/**
+ * The form edits the JSON even while it breaks a rule (an empty title, say), as long as the parts it reads are there:
+ * otherwise clearing one field would make the whole form disappear.
+ */
+function formable(json: unknown): json is FunnelDraft {
+  if (typeof json !== 'object' || json === null) return false;
+  const d = json as Record<string, unknown>;
+  const obj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+  // Text the form renders: a string, or missing (an object would crash React).
+  const text = (v: unknown) => v === undefined || typeof v === 'string';
+  const textsOf = (o: Record<string, unknown>, ...keys: string[]) => keys.every((k) => text(o[k]));
+  if (!Array.isArray(d['steps']) || !Array.isArray(d['routes']) || !obj(d['theme']) || !text(d['theme']['primary'])) return false;
+  if (!d['routes'].every((r) => obj(r) && typeof r['from'] === 'string' && typeof r['to'] === 'string' && (r['when'] === undefined || (obj(r['when']) && typeof r['when']['optionId'] === 'string')))) return false;
+  return d['steps'].every((step: unknown) => {
+    if (!obj(step) || typeof step['id'] !== 'string' || !textsOf(step, 'title', 'body', 'image', 'consentText')) return false;
+    if (step['type'] === 'single' || step['type'] === 'multi') {
+      return Array.isArray(step['options']) && step['options'].every((o) => obj(o) && typeof o['id'] === 'string' && textsOf(o, 'label'));
+    }
+    if (step['type'] === 'paywall') {
+      return Array.isArray(step['plans']) && step['plans'].every((p) => obj(p) && typeof p['priceCents'] === 'number' && textsOf(p, 'title', 'currency', 'interval'))
+        && (step['copy'] === undefined || (obj(step['copy']) && Object.values(step['copy']).every((v) => typeof v === 'string')));
+    }
+    return ['info', 'email'].includes(step['type'] as string);
+  });
+}
 
 function Editor({ ws, funnel, canEdit, onReload }: { ws: string; funnel: FunnelDetail; canEdit: boolean; onReload: () => Promise<void> }) {
   const queryClient = useQueryClient();
@@ -43,6 +71,7 @@ function Editor({ ws, funnel, canEdit, onReload }: { ws: string; funnel: FunnelD
   const [text, setText] = useState(() => JSON.stringify(funnel.draft, null, 2));
   const [message, setMessage] = useState<{ tone: 'error' | 'ok'; text: string; issues?: GraphIssue[] } | null>(null);
   const [conflict, setConflict] = useState(false);
+  const [step, setStep] = useState(0); // the step open in the form
   const result = useMemo(() => check(text), [text]);
   // Same rule as the API (trimmed, 1–80 characters), checked before a round trip to a 422.
   const nameCheck = CreateFunnelRequest.shape.name.safeParse(name);
@@ -88,6 +117,24 @@ function Editor({ ws, funnel, canEdit, onReload }: { ws: string; funnel: FunnelD
   const canSave = canEdit && dirty && !nameError && result.kind === 'graph' && !save.isPending;
   const canPublish = canEdit && !dirty && !stale && funnel.hasUnpublishedChanges && result.kind === 'graph' && result.issues.length === 0 && !publish.isPending;
   const issues = result.kind === 'json' ? [{ path: [], message: `Invalid JSON: ${result.message}` }] : result.issues;
+  // Where the problems are: lines to highlight in the JSON, steps to flag in the form.
+  const errorLines = useMemo(() => {
+    if (result.kind === 'json') {
+      const line = syntaxErrorLine(text, result.message);
+      return new Set(line ? [line] : []);
+    }
+    return new Set(result.issues.map((i) => lineOfPath(text, i.path)).filter((l): l is number => l !== null));
+  }, [result, text]);
+  const badSteps = new Set(issues.filter((i) => i.path[0] === 'steps' && typeof i.path[1] === 'number').map((i) => i.path[1] as number));
+  const formDraft = result.kind === 'graph' ? result.draft : result.kind === 'shape' && formable(result.json) ? result.json : null;
+  const status =
+    result.kind === 'json'
+      ? { ok: false, text: 'Not valid JSON' }
+      : result.kind === 'shape'
+        ? { ok: false, text: `${issues.length} problem${issues.length === 1 ? '' : 's'}: cannot be saved` }
+        : issues.length > 0
+          ? { ok: false, text: `Valid JSON · ${issues.length} graph problem${issues.length === 1 ? '' : 's'}: can be saved, not published` }
+          : { ok: true, text: 'Valid: ready to publish' };
 
   return (
     <div className="stack">
@@ -133,42 +180,39 @@ function Editor({ ws, funnel, canEdit, onReload }: { ws: string; funnel: FunnelD
         </div>
       )}
 
+      <div className="row" style={{ alignItems: 'stretch' }}>
+        <div style={{ flex: '1 1 320px' }}>
+          <ViewsCard ws={ws} id={funnel.id} live={funnel.publishedVersion !== null} />
+        </div>
+        <div style={{ flex: '1 1 320px' }}>
+          <FunnelTestsCard ws={ws} funnelId={funnel.id} canEdit={canEdit} />
+        </div>
+      </div>
+
+      <label className="card">
+        Name
+        <input className="input" value={name} readOnly={!canEdit} aria-invalid={!!nameError} aria-describedby="name-error" onChange={(e) => setName(e.target.value)} />
+      </label>
+      {nameError && <p id="name-error" className="error" style={{ margin: '-8px 0 0' }}>{nameError}</p>}
+
       <div className="editor-grid">
         <div className="card stack">
-          <label>
-            Name
-            <input className="input" value={name} readOnly={!canEdit} aria-invalid={!!nameError} aria-describedby="name-error" onChange={(e) => setName(e.target.value)} />
-          </label>
-          {nameError && <p id="name-error" className="error" style={{ margin: 0 }}>{nameError}</p>}
-          <label>
-            Config (JSON)
-            <textarea className="textarea" spellCheck={false} value={text} readOnly={!canEdit} onChange={(e) => setText(e.target.value)} />
-          </label>
+          <h3 style={{ margin: 0 }}>Config (JSON)</h3>
+          <JsonEditor text={text} onChange={setText} readOnly={!canEdit} errorLines={errorLines} status={status} />
+          {issues.length > 0 && (
+            <ul className="small" style={{ margin: 0, paddingLeft: 18 }} aria-label="Problems">
+              {issues.map((i, n) => (
+                <li key={n} className="error"><code>{formatPath(i.path)}</code>{lineOfPath(text, i.path) && result.kind !== 'json' ? ` (line ${lineOfPath(text, i.path)})` : ''}: {i.message}</li>
+              ))}
+            </ul>
+          )}
         </div>
-        <div className="stack">
-          <div className="card stack">
-            <h3>Checks</h3>
-            {issues.length === 0 ? (
-              <p className="small" style={{ color: 'var(--success)' }}>Ready to publish: the graph is valid.</p>
-            ) : (
-              <ul className="small" style={{ margin: 0, paddingLeft: 18 }}>
-                {issues.map((i, n) => (
-                  <li key={n} className="error"><code>{formatPath(i.path)}</code>: {i.message}</li>
-                ))}
-              </ul>
-            )}
-            {result.kind === 'graph' && issues.length > 0 && <p className="muted small">Drafts with graph issues can be saved but not published.</p>}
-          </div>
-          <FunnelStatsCard ws={ws} id={funnel.id} live={funnel.publishedVersion !== null} />
-          <div className="card row" style={{ justifyContent: 'space-between' }}>
-            <span className="small muted">A/B tests split visitors between funnels of the workspace.</span>
-            <Link className="btn" href={`/admin/${ws}/experiments`}>A/B tests →</Link>
-          </div>
-          {result.kind === 'graph' && (
-            <div className="card stack">
-              <h3>Outline</h3>
-              <FunnelOutline draft={result.draft} />
-            </div>
+        <div className="card stack">
+          <h3 style={{ margin: 0 }}>Fields</h3>
+          {formDraft ? (
+            <StepForm draft={formDraft} readOnly={!canEdit} badSteps={badSteps} selected={step} onSelect={setStep} onChange={(d) => setText(JSON.stringify(d, null, 2))} />
+          ) : (
+            <p className="muted small" style={{ margin: 0 }}>Fix the JSON on the left to edit it field by field here.</p>
           )}
         </div>
       </div>

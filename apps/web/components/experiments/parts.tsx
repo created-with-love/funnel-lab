@@ -126,3 +126,16 @@ export function Results({ exp }: { exp: Experiment }) {
     </div>
   );
 }
+
+/** The one start / pause button of a test: what it does depends on the status. */
+export function StartPauseButton({ test, busy, onAction }: { test: Pick<ExperimentSummary, 'name' | 'status'>; busy: boolean; onAction: (a: 'start' | 'pause') => void }) {
+  return test.status === 'running' ? (
+    <button className="btn" disabled={busy} onClick={() => onAction('pause')} aria-label={`Pause ${test.name}`}>
+      ❚❚ Pause
+    </button>
+  ) : (
+    <button className="btn btn-primary" disabled={busy} onClick={() => onAction('start')} aria-label={`${test.status === 'draft' ? 'Start' : 'Resume'} ${test.name}`}>
+      ▶ {test.status === 'draft' ? 'Start' : 'Resume'}
+    </button>
+  );
+}

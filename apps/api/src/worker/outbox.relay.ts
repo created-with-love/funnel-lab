@@ -1,5 +1,6 @@
 import { Inject, Injectable, Logger, OnApplicationBootstrap, OnApplicationShutdown } from '@nestjs/common';
 import { ENV, type Env } from '../config/env';
+import { SANDBOX_EMAIL_DOMAIN } from '../demo/demo-content';
 import { MAX_OUTBOX_ATTEMPTS } from '../outbox/outbox.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { QUEUES } from '../queue/jobs';
@@ -115,6 +116,23 @@ export class OutboxRelay implements OnApplicationBootstrap, OnApplicationShutdow
   }
 
   /** Hourly housekeeping: old outbox rows, expired sessions and sign-in tokens would otherwise grow forever. */
+  /**
+   * Expired demo sandboxes. Funnels, versions, tests and memberships go with the workspace (cascade); events, daily
+   * stats and checkouts (with their subscriptions) only carry a funnel id, so they are deleted by hand.
+   */
+  private async deleteExpiredSandboxes(now: Date) {
+    const funnels = await this.prisma.funnel.findMany({ where: { workspace: { expiresAt: { lt: now } } }, select: { id: true } });
+    const funnelId = { in: funnels.map((f) => f.id) };
+    const [, , , , workspaces] = await this.prisma.$transaction([
+      this.prisma.event.deleteMany({ where: { funnelId } }),
+      this.prisma.dailyFunnelStat.deleteMany({ where: { funnelId } }),
+      this.prisma.subscription.deleteMany({ where: { checkout: { funnelId } } }),
+      this.prisma.checkout.deleteMany({ where: { funnelId } }),
+      this.prisma.workspace.deleteMany({ where: { expiresAt: { lt: now } } }),
+    ]);
+    return workspaces;
+  }
+
   async cleanup(): Promise<number> {
     const now = Date.now();
     const results = await Promise.all([
@@ -126,6 +144,10 @@ export class OutboxRelay implements OnApplicationBootstrap, OnApplicationShutdow
       // Handled webhooks hold customer emails; 30 days is enough to investigate. Dead ones stay until a human acts.
       this.prisma.webhookInbox.deleteMany({ where: { status: { in: ['processed', 'ignored'] }, processedAt: { lt: new Date(now - 30 * 24 * 3600 * 1000) } } }),
     ]);
+    results.push(await this.deleteExpiredSandboxes(new Date(now)));
+    // Their throwaway users, once no workspace is left (sessions cascade).
+    const users = await this.prisma.user.deleteMany({ where: { email: { endsWith: SANDBOX_EMAIL_DOMAIN }, memberships: { none: {} } } });
+    results.push(users);
     return results.reduce((sum, r) => sum + r.count, 0);
   }
 }

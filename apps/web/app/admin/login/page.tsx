@@ -32,6 +32,18 @@ function LoginForm() {
     }
   }
 
+  /** A personal copy of the demo with full rights: create, edit, start and pause anything. */
+  async function sandbox() {
+    setBusy(true);
+    try {
+      const { workspace } = await api<{ workspace: string }>('/auth/sandbox', { method: 'POST' });
+      router.replace(`/admin/${workspace}`);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Demo is unavailable');
+      setBusy(false);
+    }
+  }
+
   async function demo() {
     setBusy(true);
     try {
@@ -67,6 +79,14 @@ function LoginForm() {
           </form>
         )}
         <hr style={{ border: 0, borderTop: '1px solid var(--border)', width: '100%' }} />
+        <div className="stack" style={{ gap: 6 }}>
+          <button className="btn btn-primary" onClick={sandbox} disabled={busy}>
+            Try the demo: your own workspace
+          </button>
+          <p className="muted small" style={{ margin: 0 }}>
+            A private copy with two funnels and a running A/B test. Change anything; it is deleted after 24 hours.
+          </p>
+        </div>
         <button className="btn" onClick={demo} disabled={busy}>
           Look around the read-only demo
         </button>

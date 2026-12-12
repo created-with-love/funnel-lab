@@ -53,9 +53,13 @@ model Workspace {
   slug      String       @unique
   /// Demo workspace: everyone can look, nobody can change.
   readOnly  Boolean      @default(false)
+  /// Personal demo sandbox: deleted with everything in it after this time (hourly cleanup). Null: kept.
+  expiresAt DateTime?
   createdAt DateTime     @default(now())
   members   Membership[]
   funnels   Funnel[]
+
+  @@index([expiresAt])
 }
 
 model Membership {

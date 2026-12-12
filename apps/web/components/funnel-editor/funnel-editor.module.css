@@ -1,0 +1,47 @@
+/* JSON editor: a textarea over a highlight layer, with a line-number gutter. Line height is shared (20px). */
+.code {
+  position: relative; overflow: hidden; height: 560px;
+  border: 1px solid var(--border); border-radius: 8px; background: #fbfbfd;
+  --gutter: 44px;
+}
+.code[data-invalid] { border-color: #f1b4b6; }
+.code:focus-within { outline: 2px solid var(--primary); outline-offset: -1px; }
+.gutter {
+  position: absolute; top: 0; left: 0; width: var(--gutter); padding-top: 10px;
+  font: 12px/20px ui-monospace, SFMono-Regular, Menlo, monospace; color: #a0a4b3; text-align: right;
+  border-right: 1px solid var(--border); background: #f3f4f8; min-height: 100%;
+}
+.gutter > div { padding-right: 8px; }
+.gutterBad { color: #fff; background: var(--danger); font-weight: 700; }
+.marks { position: absolute; top: 10px; left: var(--gutter); right: 0; pointer-events: none; }
+.mark { position: absolute; left: 0; width: 4000px; height: 20px; background: #fdecec; border-left: 3px solid var(--danger); }
+.area {
+  position: absolute; inset: 0 0 0 var(--gutter); width: calc(100% - var(--gutter)); height: 100%;
+  padding: 10px 12px; border: 0; outline: none; resize: none; background: transparent;
+  font: 12.5px/20px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text); white-space: pre; tab-size: 2;
+}
+.ok { color: var(--success); font-size: 0.875rem; font-weight: 600; }
+.bad { color: var(--danger); font-size: 0.875rem; font-weight: 600; }
+
+/* Form editor */
+.steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.stepButton {
+  width: 100%; display: flex; align-items: center; gap: 8px; padding: 8px 10px; text-align: left;
+  border: 1px solid transparent; border-radius: 8px; background: none; font: inherit; color: inherit; cursor: pointer;
+}
+.stepButton:hover { background: var(--bg); }
+.stepButton[aria-current='true'] { border-color: var(--primary); background: color-mix(in srgb, var(--primary) 6%, #fff); }
+.stepIndex { flex: none; width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; background: var(--bg); font-size: 0.75rem; font-weight: 700; }
+.stepTitle { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stepBad { color: var(--danger); font-weight: 700; }
+.fields { display: grid; gap: 12px; }
+.group { display: grid; gap: 8px; padding: 12px; border: 1px solid var(--border); border-radius: 8px; }
+.groupTitle { margin: 0; font-size: 0.8rem; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+.line { display: flex; gap: 6px; align-items: center; }
+.line > input, .line > select { min-width: 0; }
+.iconBtn { flex: none; width: 32px; height: 32px; padding: 0; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); cursor: pointer; color: var(--muted); }
+.iconBtn:hover:not(:disabled) { color: var(--text); border-color: #c9cad3; }
+.iconBtn:disabled { opacity: 0.4; cursor: default; }
+.views { display: grid; gap: 6px; }
+.viewRow { display: grid; grid-template-columns: minmax(0, 1fr) 48px; gap: 8px; align-items: center; font-size: 0.875rem; }
+.viewBar { height: 6px; border-radius: 3px; background: var(--primary); opacity: 0.8; }

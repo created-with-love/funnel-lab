@@ -7,7 +7,7 @@ test.describe('funnel lifecycle', () => {
     await createFunnel(page, 'Yoga quiz');
     await expect(page.getByText('/yoga-quiz')).toBeVisible();
     await expect(page.getByText('never published')).toBeVisible();
-    await expect(page.getByText('Ready to publish: the graph is valid.')).toBeVisible();
+    await expect(page.getByTestId('json-status')).toHaveText(/Valid: ready to publish/);
 
     // Visitors cannot see a funnel that was never published.
     const before = await page.request.get(`/api/public/funnels/${ws}/yoga-quiz`);
@@ -55,13 +55,13 @@ test.describe('funnel lifecycle', () => {
 
     await page.reload();
     await editConfig(page, (d) => d.routes.push({ from: 'goal', to: 'nowhere' }));
-    await expect(page.getByText('Drafts with graph issues can be saved but not published.')).toBeVisible();
+    await expect(page.getByTestId('json-status')).toHaveText(/graph problems?: can be saved, not published/);
     await saveDraft(page);
     await expect(publishButton).toBeDisabled();
 
     await editConfig(page, (d) => (d.routes = d.routes.filter((r: { to: string }) => r.to !== 'nowhere')));
     await saveDraft(page);
-    await expect(page.getByText('Ready to publish: the graph is valid.')).toBeVisible();
+    await expect(page.getByTestId('json-status')).toHaveText(/Valid: ready to publish/);
     await publish(page, 1);
   });
 
@@ -102,9 +102,9 @@ test.describe('funnel lifecycle', () => {
     await createFunnel(page, 'Phone');
     await page.setViewportSize({ width: 375, height: 800 });
     const json = await page.getByLabel('Config (JSON)').boundingBox();
-    const checks = await page.getByRole('heading', { name: 'Checks' }).boundingBox();
+    const checks = await page.getByRole('heading', { name: 'Fields' }).boundingBox();
     expect(checks!.y).toBeGreaterThan(json!.y + json!.height); // below, not beside
-    expect(json!.width).toBeGreaterThan(250); // was ~190 px in the two-column layout
+    expect(json!.width).toBeGreaterThan(220); // the text area beside its line numbers; ~100 px in two columns
   });
 
   test('publishing from a stale tab is refused, so nobody ships a draft they have not seen', async ({ page, context }) => {

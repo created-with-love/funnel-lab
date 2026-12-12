@@ -28,6 +28,8 @@ export const WorkspaceSummary = z.object({
   slug,
   role: Role,
   readOnly: z.boolean(),
+  /** A personal demo sandbox, deleted after this time. Null for real workspaces. */
+  expiresAt: z.string().nullable(),
 });
 export type WorkspaceSummary = z.infer<typeof WorkspaceSummary>;
 

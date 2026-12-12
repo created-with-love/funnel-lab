@@ -36,6 +36,11 @@ export function AdminHeader({ ws }: { ws: string }) {
           </Link>
           {workspace && <span className="muted small">{workspace.name}</span>}
           {workspace?.readOnly && <span className="badge badge-warn">read-only demo</span>}
+          {workspace?.expiresAt && (
+            <span className="badge badge-warn" title={`Deleted ${new Date(workspace.expiresAt).toLocaleString()}`}>
+              demo sandbox · deleted after 24 h
+            </span>
+          )}
           <nav className="row small" aria-label="Sections" style={{ marginLeft: 12 }}>
             <Link href={`/admin/${ws}`} aria-current={section === 'funnels' ? 'page' : undefined} className={section === 'funnels' ? 'nav-link nav-active' : 'nav-link'}>
               Funnels
@@ -46,7 +51,8 @@ export function AdminHeader({ ws }: { ws: string }) {
           </nav>
         </div>
         <div className="row small">
-          <span className="muted">{me?.email}</span>
+          {/* A sandbox's user is a throwaway address: no point showing it. */}
+          <span className="muted">{workspace?.expiresAt ? 'Demo visitor' : me?.email}</span>
           {error && <span className="error" role="alert">{error}</span>}
           <button className="btn" onClick={logout}>Sign out</button>
         </div>

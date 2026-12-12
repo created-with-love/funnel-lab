@@ -50,7 +50,7 @@ label { display: grid; gap: 4px; font-size: 0.875rem; font-weight: 500; }
 .error { color: var(--danger); font-size: 0.875rem; }
 
 /* Editor: JSON on the left, checks and outline on the right; stacked on narrow screens. */
-.editor-grid { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 16px; align-items: start; }
+.editor-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; align-items: start; }
 @media (max-width: 760px) { .editor-grid { grid-template-columns: minmax(0, 1fr); } }
 .notice { padding: 10px 12px; border-radius: 8px; background: #fff4e5; color: #6b4300; font-size: 0.875rem; }
 
@@ -68,3 +68,4 @@ label { display: grid; gap: 4px; font-size: 0.875rem; font-weight: 500; }
 .dot-status[data-status='paused']::before { background: #d48a00; }
 .split-bar { display: flex; height: 8px; border-radius: 4px; overflow: hidden; gap: 2px; background: var(--surface); }
 .split-bar span { display: block; height: 100%; }
+.btn-small { padding: 4px 10px; font-size: 0.8125rem; }

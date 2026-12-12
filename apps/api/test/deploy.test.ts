@@ -16,7 +16,7 @@ describe('public demo settings', () => {
 
   it('without an email provider, sign-in says so instead of promising a link', async () => {
     const res = await ctx.http().post('/v1/auth/magic-link').set('Origin', ORIGIN).set('x-edge-proxy-secret', EDGE).send({ email: 'someone@example.com' }).expect(503);
-    expect(res.body.detail).toMatch(/read-only demo/);
+    expect(res.body.detail).toMatch(/Try the demo/);
   });
 
   it('the client IP check shows the address rate limits use, and a forged hop cannot change it', async () => {

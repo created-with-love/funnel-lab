@@ -66,7 +66,7 @@ test.describe('A/B tests', () => {
     await expect(row.getByText(`${participants}`, { exact: true })).toBeVisible();
     await row.getByRole('button', { name: 'Pause Entry vs challenger' }).click();
     await expect(row.getByText('Paused')).toBeVisible();
-    await row.getByRole('button', { name: 'Start Entry vs challenger' }).click();
+    await row.getByRole('button', { name: 'Resume Entry vs challenger' }).click();
     await expect(row.getByText('Running')).toBeVisible();
     await row.getByRole('button', { name: 'Pause Entry vs challenger' }).click();
     await expect(row.getByText('Paused')).toBeVisible();

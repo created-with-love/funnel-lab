@@ -6,7 +6,7 @@ import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 import { useState, type FormEvent } from 'react';
 import { AdminHeader } from '@/components/admin-header';
-import { audienceText, conditionText, GroupTag, SplitBar, StatusLabel } from '@/components/experiments/parts';
+import { audienceText, conditionText, GroupTag, SplitBar, StartPauseButton, StatusLabel } from '@/components/experiments/parts';
 import { api } from '@/lib/api';
 import { keys, useExperiments, useFunnels, useWorkspace } from '@/lib/queries';
 
@@ -164,15 +164,7 @@ function Row({ ws, t, canEdit, busy, onAction }: { ws: string; t: ExperimentSumm
       <td>{t.participants}</td>
       {canEdit && (
         <td style={{ textAlign: 'right', paddingRight: 20 }}>
-          {t.status === 'running' ? (
-            <button className="btn" disabled={busy} onClick={() => onAction('pause')} aria-label={`Pause ${t.name}`}>
-              ❚❚ Pause
-            </button>
-          ) : (
-            <button className="btn btn-primary" disabled={busy} onClick={() => onAction('start')} aria-label={`Start ${t.name}`}>
-              ▶ {t.status === 'draft' ? 'Start' : 'Resume'}
-            </button>
-          )}
+          <StartPauseButton test={t} busy={busy} onAction={onAction} />
         </td>
       )}
     </tr>

@@ -5,14 +5,17 @@ A full-stack portfolio project: **Next.js 16 · NestJS 12 · PostgreSQL · Redis
 
 > **Status: week 4 of 4.** Funnels, payments in a sandbox, A/B tests, end-to-end traces and a load test are done.
 > **Live demo:** https://funnel-lab-nine.vercel.app/demo/fitness-quiz · admin: https://funnel-lab-nine.vercel.app/admin/login
-> → «Look around the read-only demo». Free tiers (Vercel + Render + Neon): the first admin request after a quiet spell
+> → «Try the demo: your own workspace» (a private copy you can change; deleted after 24 h) or «Look around the read-only demo». Free tiers (Vercel + Render + Neon): the first admin request after a quiet spell
 > can take up to a minute while the API wakes up. How it is deployed: [docs/deploy.md](docs/deploy.md).
 >
 > 📐 **How it all works and why: [docs/architecture.md](docs/architecture.md)** · plan: [docs/SPEC.md](docs/SPEC.md)
 
 ## What works today
 
-- **Magic link sign-in** with cookie sessions; a **read-only demo workspace** for reviewers, no email needed.
+- **Magic link sign-in** with cookie sessions; for reviewers, no email needed: a **personal demo sandbox** (a copy of the demo
+  with full rights, deleted after 24 hours) or the **read-only demo workspace**.
+- **Funnel editor**: the config as JSON (line numbers, problems highlighted on their lines, copy / paste / format) side by side
+  with a field-by-field form of the same draft; both run the API's checks on every keystroke.
 - **Workspaces and roles**: owners edit, viewers read; other workspaces are invisible (404, not 403).
 - **Funnel editor**: the config is checked live in the browser with the same zod schemas the API uses.
   A draft with a broken graph can be saved, but only a valid graph can be published.
