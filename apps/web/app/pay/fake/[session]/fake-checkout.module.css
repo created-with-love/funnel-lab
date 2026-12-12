@@ -12,3 +12,41 @@
 .pay:disabled, .decline:disabled { opacity: 0.6; cursor: wait; }
 .error { margin: 0; color: #b42318; }
 .back { color: #555b6e; }
+
+/* Processing: a card being "charged", a spinner and the stages. All motion stops for prefers-reduced-motion. */
+.processing { justify-items: center; text-align: center; padding: 28px 20px; animation: rise 0.35s ease-out; }
+.cardArt {
+  position: relative; overflow: hidden; width: 240px; aspect-ratio: 1.586; border-radius: 14px;
+  background: linear-gradient(135deg, #1d2a44, #2f4a7a 60%, #1a7f4b);
+  box-shadow: 0 12px 28px rgb(29 42 68 / 30%); animation: float 2.4s ease-in-out infinite;
+}
+.chip { position: absolute; left: 20px; top: 26px; width: 36px; height: 26px; border-radius: 6px; background: linear-gradient(135deg, #f3d27a, #c9a13b); }
+.cardNumber { position: absolute; left: 20px; bottom: 22px; color: #fff; font-size: 1rem; letter-spacing: 0.12em; font-variant-numeric: tabular-nums; }
+.shine {
+  position: absolute; inset: 0; transform: translateX(-120%);
+  background: linear-gradient(105deg, transparent 35%, rgb(255 255 255 / 35%) 50%, transparent 65%);
+  animation: shine 1.6s ease-in-out infinite;
+}
+.spinnerRow { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
+.spinner { width: 20px; height: 20px; border-radius: 50%; border: 2.5px solid #d6e9de; border-top-color: #1a7f4b; animation: spin 0.8s linear infinite; }
+.processingTitle { margin: 0; font-size: 1.15rem; font-weight: 600; }
+.stages { list-style: none; margin: 4px 0 0; padding: 0; display: grid; gap: 10px; justify-self: stretch; text-align: left; }
+.stages li { display: flex; align-items: center; gap: 10px; color: #6b7080; transition: color 0.3s; }
+.stages li[data-state='active'] { color: #16161d; font-weight: 600; }
+.stages li[data-state='done'] { color: #1a7f4b; }
+.dot { flex: none; width: 18px; height: 18px; border-radius: 50%; border: 2px solid #c9cad3; display: grid; place-items: center; transition: all 0.3s; }
+.stages li[data-state='active'] .dot { border-color: #1a7f4b; box-shadow: 0 0 0 4px rgb(26 127 75 / 15%); animation: pulse 1s ease-in-out infinite; }
+.stages li[data-state='done'] .dot { border-color: #1a7f4b; background: #1a7f4b; }
+.stages li[data-state='done'] .dot::after { content: ''; width: 5px; height: 9px; margin-top: -2px; border: solid #fff; border-width: 0 2px 2px 0; transform: rotate(45deg); }
+
+@keyframes spin { to { transform: rotate(360deg); } }
+@keyframes shine { 60%, 100% { transform: translateX(120%); } }
+@keyframes float { 50% { transform: translateY(-6px) rotate(-1deg); } }
+@keyframes pulse { 50% { box-shadow: 0 0 0 7px rgb(26 127 75 / 8%); } }
+@keyframes rise { from { opacity: 0; transform: translateY(8px); } }
+@media (prefers-reduced-motion: reduce) {
+  .processing, .cardArt, .shine, .spinner, .stages li .dot { animation: none !important; }
+}
+
+.srOnly { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.processingTitle:focus { outline: none; }

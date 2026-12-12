@@ -13,6 +13,23 @@ async function load(path: string, init: RequestInit): Promise<PublicFunnel> {
   return (await res.json()) as PublicFunnel;
 }
 
+/**
+ * Best effort, for pages that must render anyway (the thank-you page): null instead of 404 or an error, and at most
+ * 3 s of waiting. A failure is not cached, so the next visit tries again.
+ */
+export async function tryGetLiveFunnel(ws: string, slug: string): Promise<PublicFunnel | null> {
+  try {
+    const res = await fetch(`${API_URL}/v1/public/funnels/${encodeURIComponent(ws)}/${encodeURIComponent(slug)}`, {
+      headers: edgeHeaders(),
+      next: { revalidate: 60, tags: [funnelTag(ws, slug)] },
+      signal: AbortSignal.timeout(3000),
+    });
+    return res.ok ? ((await res.json()) as PublicFunnel) : null;
+  } catch {
+    return null;
+  }
+}
+
 /** The live version: cached for 60 s and dropped right away when the worker reports a publish (revalidateTag). */
 export const getLiveFunnel = (ws: string, slug: string) =>
   load(`${ws}/${slug}`, { next: { revalidate: 60, tags: [funnelTag(ws, slug)] } });
