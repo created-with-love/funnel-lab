@@ -135,7 +135,7 @@ describe('experiments', () => {
     expect(groups.none / 300).toBeLessThan(0.5);
     expect(Math.abs(groups.A - groups.B) / (groups.A + groups.B)).toBeLessThan(0.2);
     expect(await ctx.prisma.assignment.count()).toBe(groups.A + groups.B);
-  });
+  }, 30_000); // 320 requests in a row: a statistical check needs a sample, CI runners are slower than a laptop
 
   it('conditions: UTM tag, country and first answer must all hold; a visitor already in the test keeps the group', async () => {
     const { cookie, funnelId, tests, settings } = await twoFunnels();
