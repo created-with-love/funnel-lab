@@ -79,15 +79,19 @@ export class ExperimentsService {
   async update(workspaceId: string, id: string, body: UpdateExperimentRequest): Promise<Experiment> {
     const current = await this.row(workspaceId, id);
     if (current.status === 'running') throw new ConflictException('Pause the test to edit it');
-    const regrouped = JSON.stringify(Variants.parse(current.variants)) !== JSON.stringify(body.variants);
-    if (current.startedAt && regrouped) throw new ConflictException('Groups and their shares are fixed once a test has started');
     await this.checkFunnels(workspaceId, body);
-    const { count } = await this.prisma.experiment.updateMany({
-      // A start may have slipped in since the read above: then neither a running test nor its groups may change.
-      where: { id, status: { not: 'running' }, ...(regrouped ? { startedAt: null } : {}) },
-      data: { funnelId: body.variants[0]!.funnelId, name: body.name, traffic: body.traffic, variants: body.variants, conditions: body.conditions, mde: body.mde },
+    const data = { funnelId: body.variants[0]!.funnelId, name: body.name, traffic: body.traffic, variants: body.variants, conditions: body.conditions, mde: body.mde };
+    // New groups or shares after a start: the old participants were split the old way, so mixing them in would bias
+    // the comparison. The test starts over instead: participants and results are cleared, and it is a draft again.
+    await this.prisma.$transaction(async (tx) => {
+      // Decided on the row as it is now, locked: a start (and pause) since the read above changes what this edit means.
+      const fresh = (await tx.$queryRaw<ExperimentRow[]>`SELECT * FROM "Experiment" WHERE id = ${id}::uuid FOR UPDATE`)[0];
+      if (!fresh || fresh.status === 'running') throw new ConflictException('Pause the test to edit it');
+      const regrouped = JSON.stringify(Variants.parse(fresh.variants)) !== JSON.stringify(body.variants);
+      const restart = regrouped && fresh.startedAt !== null;
+      await tx.experiment.update({ where: { id }, data: restart ? { ...data, status: 'draft', startedAt: null } : data });
+      if (restart) await tx.assignment.deleteMany({ where: { experimentId: id } });
     });
-    if (count === 0) throw new ConflictException('Pause the test to edit it');
     this.forget(current.funnelId, body.variants[0]!.funnelId);
     return this.get(workspaceId, id);
   }
@@ -107,7 +111,7 @@ export class ExperimentsService {
       if (other) throw new ConflictException(`"${other.name}" is already running on this entry funnel`);
       const { count } = await tx.experiment.updateMany({
         where: { id, status: { in: ['draft', 'paused'] } },
-        data: { status: 'running', startedAt: current.startedAt ?? new Date() },
+        data: { status: 'running', startedAt: fresh.startedAt ?? new Date() }, // fresh: a restart may have cleared it
       });
       if (count === 0) throw new ConflictException('The test changed meanwhile; reload and try again');
       return tx.experiment.findUniqueOrThrow({ where: { id } });
@@ -169,7 +173,19 @@ export class ExperimentsService {
     const next = variant.key === 'A' ? null : await this.continuation(variant.funnelId, body.answer);
     if (variant.key !== 'A' && !next) return { experiment: null };
     if (!stored) {
-      await this.prisma.assignment.createMany({ data: [{ experimentId: experiment.id, visitorId: body.visitorId, variant: variant.key }], skipDuplicates: true });
+      // Stored only if the test is still running with the groups this choice was made from: the row above may come
+      // from a cache (up to 10 s old, per process), and a pause + new groups restart the test with a clean sample.
+      const inserted = await this.prisma.$executeRaw`
+        INSERT INTO "Assignment" ("experimentId", "visitorId", "variant", "assignedAt")
+        SELECT ${experiment.id}::uuid, ${body.visitorId}::uuid, ${variant.key}, (${new Date().toISOString()}::timestamptz AT TIME ZONE 'UTC')
+        -- assignedAt from this process's clock, like checkout times, which results compare it with
+        WHERE EXISTS (SELECT 1 FROM "Experiment" WHERE id = ${experiment.id}::uuid AND status = 'running' AND variants = ${JSON.stringify(variants)}::jsonb)
+        ON CONFLICT DO NOTHING`;
+      if (inserted === 0) {
+        // Either a parallel request stored this visitor first (keep that group), or the test changed: not in it.
+        const existing = await this.prisma.assignment.findUnique({ where: { experimentId_visitorId: { experimentId: experiment.id, visitorId: body.visitorId } } });
+        if (existing?.variant !== variant.key) return { experiment: null };
+      }
     }
     return { experiment: { id: experiment.id, variant: variant.key, next } };
   }

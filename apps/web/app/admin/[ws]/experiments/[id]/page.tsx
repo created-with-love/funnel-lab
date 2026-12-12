@@ -25,7 +25,9 @@ export default function ExperimentPage() {
   const { ws, id } = useParams<{ ws: string; id: string }>();
   const router = useRouter();
   const queryClient = useQueryClient();
-  const { canEdit } = useWorkspace(ws);
+  const { canEdit, workspace } = useWorkspace(ws);
+  // The read-only demo shows the controls switched off (the banner offers an editable copy); other viewers see none.
+  const showControls = canEdit || !!workspace?.readOnly;
   const { data: exp, error } = useExperiment(ws, id);
   const funnels = useFunnels(ws);
   const [form, setForm] = useState<Form | null>(null);
@@ -90,7 +92,7 @@ export default function ExperimentPage() {
 
   const started = exp.startedAt !== null;
   const editable = canEdit && exp.status !== 'running';
-  const groupsEditable = editable && !started;
+  const groupsEditable = editable;
   const total = form.variants.reduce((s, v) => s + v.weight, 0);
   const update = (patch: Partial<Form>) => {
     setDirty(true);
@@ -108,6 +110,8 @@ export default function ExperimentPage() {
     e.preventDefault();
     const parsed = UpdateExperimentRequest.safeParse({ ...form, name: form!.name.trim(), mde: exp!.mde });
     if (!parsed.success) return setMessage({ error: true, text: parsed.error.issues[0]?.message ?? 'Check the settings' });
+    const regrouped = JSON.stringify(parsed.data.variants) !== JSON.stringify(exp!.variants.map(({ key, funnelId, weight }) => ({ key, funnelId, weight })));
+    if (started && regrouped && !confirm('New groups or shares start the test over: its participants and results are cleared. Continue?')) return;
     save.mutate(parsed.data);
   }
 
@@ -127,14 +131,14 @@ export default function ExperimentPage() {
               {exp.startedAt && <span>· since {new Date(exp.startedAt).toLocaleDateString()}</span>}
             </div>
           </div>
-          {canEdit && (
+          {showControls && (
             <div className="row">
               {exp.status === 'running' ? (
-                <button className="btn" disabled={act.isPending} onClick={() => act.mutate('pause')}>
+                <button className="btn" disabled={!canEdit || act.isPending} onClick={() => act.mutate('pause')}>
                   ❚❚ Pause
                 </button>
               ) : (
-                <button className="btn btn-primary" disabled={act.isPending || dirty} title={dirty ? 'Save the settings first' : undefined} onClick={() => act.mutate('start')}>
+                <button className="btn btn-primary" disabled={!canEdit || act.isPending || dirty} title={dirty ? 'Save the settings first' : undefined} onClick={() => act.mutate('start')}>
                   ▶ {exp.status === 'draft' ? 'Start test' : 'Resume'}
                 </button>
               )}
@@ -142,7 +146,7 @@ export default function ExperimentPage() {
                 <button
                   className="btn"
                   style={{ color: 'var(--danger)' }}
-                  disabled={remove.isPending}
+                  disabled={!canEdit || remove.isPending}
                   onClick={() => confirm(`Delete "${exp.name}" and its results? This cannot be undone.`) && remove.mutate()}
                 >
                   Delete
@@ -189,7 +193,7 @@ export default function ExperimentPage() {
             <div className="stack" style={{ gap: 8 }}>
               <div className="row" style={{ justifyContent: 'space-between' }}>
                 <strong>Groups</strong>
-                {started && <span className="muted small">Fixed since the first start: changing them would mix two samples.</span>}
+                {started && <span className="muted small">Changing the groups or their shares starts the test over: participants and results are cleared.</span>}
               </div>
               <SplitBar variants={form.variants.map((v) => ({ ...v, funnel: null }))} />
               {form.variants.map((v, i) => (
@@ -317,9 +321,9 @@ export default function ExperimentPage() {
             </div>
           </fieldset>
 
-          {editable && (
+          {showControls && exp.status !== 'running' && (
             <div className="row">
-              <button className="btn btn-primary" disabled={!dirty || save.isPending}>
+              <button className="btn btn-primary" disabled={!editable || !dirty || save.isPending}>
                 Save settings
               </button>
               {dirty && (

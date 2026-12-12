@@ -109,7 +109,7 @@ export function Results({ exp }: { exp: Experiment }) {
                   <b>{v.visitors ? pct(v.purchases / v.visitors) : '—'}</b>
                 </td>
                 {/* Without a single purchase yet there is nothing to compare: a "+0.0 pp, p = 1" would look like a result. */}
-                <td>{!v.vsControl ? 'control' : noSales ? '—' : `${pp(v.vsControl.diff)} (${pp(v.vsControl.ci[0])} … ${pp(v.vsControl.ci[1])})`}</td>
+                <td>{v.key === 'A' ? 'control' : !v.vsControl || noSales ? '—' : `${pp(v.vsControl.diff)} (${pp(v.vsControl.ci[0])} … ${pp(v.vsControl.ci[1])})`}</td>
                 <td>{v.vsControl && !noSales ? v.vsControl.pValue.toFixed(3) : ''}</td>
               </tr>
             ))}

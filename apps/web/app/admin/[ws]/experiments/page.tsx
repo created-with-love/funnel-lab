@@ -15,7 +15,9 @@ export default function ExperimentsPage() {
   const { ws } = useParams<{ ws: string }>();
   const router = useRouter();
   const queryClient = useQueryClient();
-  const { canEdit } = useWorkspace(ws);
+  const { canEdit, workspace } = useWorkspace(ws);
+  // The read-only demo shows the controls switched off (the banner offers an editable copy); other viewers see none.
+  const showControls = canEdit || !!workspace?.readOnly;
   const tests = useExperiments(ws);
   const funnels = useFunnels(ws);
   const [form, setForm] = useState({ name: '', entry: '', challenger: '' });
@@ -67,7 +69,7 @@ export default function ExperimentsPage() {
           </p>
         </div>
 
-        {canEdit && (
+        {showControls && (
           <form className="card stack" onSubmit={submit} aria-label="New A/B test">
             <strong>New test</strong>
             <div className="row" style={{ alignItems: 'end' }}>
@@ -93,8 +95,8 @@ export default function ExperimentsPage() {
                   ))}
                 </select>
               </label>
-              <button className="btn btn-primary" disabled={create.isPending || !form.entry || !form.challenger}>
-                Create draft
+              <button className="btn btn-primary" disabled={!canEdit || create.isPending || !form.entry || !form.challenger}>
+                + Create test
               </button>
             </div>
           </form>
@@ -117,12 +119,12 @@ export default function ExperimentsPage() {
                   <th>Groups</th>
                   <th>Audience</th>
                   <th>Participants</th>
-                  {canEdit && <th aria-label="Actions" />}
+                  {showControls && <th aria-label="Actions" />}
                 </tr>
               </thead>
               <tbody>
                 {tests.data.map((t) => (
-                  <Row key={t.id} ws={ws} t={t} canEdit={canEdit} busy={act.isPending} onAction={(action) => act.mutate({ id: t.id, action })} />
+                  <Row key={t.id} ws={ws} t={t} canEdit={showControls} busy={!canEdit || act.isPending} onAction={(action) => act.mutate({ id: t.id, action })} />
                 ))}
               </tbody>
             </table>

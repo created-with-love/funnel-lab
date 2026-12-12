@@ -8,7 +8,9 @@ import { useMemo, useState } from 'react';
 import { AdminHeader } from '@/components/admin-header';
 import { FunnelTestsCard } from '@/components/funnel-editor/funnel-tests';
 import { JsonEditor, lineOfPath, syntaxErrorLine } from '@/components/funnel-editor/json-editor';
+import editor from '@/components/funnel-editor/funnel-editor.module.css';
 import { StepForm } from '@/components/funnel-editor/step-form';
+import { StepPreview } from '@/components/funnel-editor/step-preview';
 import { ViewsCard } from '@/components/funnel-editor/views';
 import { api, ApiError } from '@/lib/api';
 import { keys, useFunnel, useWorkspace } from '@/lib/queries';
@@ -195,7 +197,7 @@ function Editor({ ws, funnel, canEdit, onReload }: { ws: string; funnel: FunnelD
       </label>
       {nameError && <p id="name-error" className="error" style={{ margin: '-8px 0 0' }}>{nameError}</p>}
 
-      <div className="editor-grid">
+      <div className={editor.layout}>
         <div className="card stack">
           <h3 style={{ margin: 0 }}>Config (JSON)</h3>
           <JsonEditor text={text} onChange={setText} readOnly={!canEdit} errorLines={errorLines} status={status} />
@@ -214,6 +216,10 @@ function Editor({ ws, funnel, canEdit, onReload }: { ws: string; funnel: FunnelD
           ) : (
             <p className="muted small" style={{ margin: 0 }}>Fix the JSON on the left to edit it field by field here.</p>
           )}
+        </div>
+        <div className={`card stack ${editor.sticky}`}>
+          <h3 style={{ margin: 0 }}>Preview · step {Math.min(step, (formDraft?.steps.length ?? 1) - 1) + 1}</h3>
+          {formDraft ? <StepPreview draft={formDraft} index={step} /> : <p className="muted small" style={{ margin: 0 }}>Shows up once the JSON is valid.</p>}
         </div>
       </div>
     </div>
@@ -234,8 +240,8 @@ export default function FunnelPage() {
 
   return (
     <>
-      <AdminHeader ws={ws} />
-      <main className="container">
+      <AdminHeader ws={ws} wide />
+      <main className="container" style={{ maxWidth: 1480 }}>
         {funnel.isPending && <p className="muted">Loading…</p>}
         {funnel.error && <p className="error">{funnel.error.message}</p>}
         {funnel.data && <Editor key={generation} ws={ws} funnel={funnel.data} canEdit={canEdit} onReload={reload} />}

@@ -29,7 +29,7 @@ test.describe('A/B tests', () => {
     await page.getByLabel('Name').fill('Entry vs challenger');
     await page.getByLabel('Entry funnel (group A)').selectOption({ label: 'AB entry' });
     await page.getByLabel('Challenger (group B)').selectOption({ label: 'AB challenger' });
-    await page.getByRole('button', { name: 'Create draft' }).click();
+    await page.getByRole('button', { name: '+ Create test' }).click();
     await expect(page.getByRole('heading', { name: 'Entry vs challenger' })).toBeVisible();
 
     // Only visitors who came with utm_source=e2e take part.

@@ -27,7 +27,10 @@ test.describe('access and security', () => {
     await page.getByRole('link', { name: 'Short quiz vs full quiz' }).click();
     await expect(page.getByRole('heading', { name: 'Results' })).toBeVisible();
     await expect(page.getByLabel('Name')).toBeDisabled();
-    await expect(page.getByRole('button', { name: /Start|Resume|Pause|Delete|Save/ })).toHaveCount(0);
+    // The controls are shown but switched off; the banner offers an editable copy instead.
+    for (const button of await page.getByRole('main').getByRole('button', { name: /Start|Resume|Pause|Delete|Save/ }).all()) await expect(button).toBeDisabled();
+    await expect(page.getByRole('main').getByRole('button', { name: /Resume|Pause/ })).toBeVisible(); // global setup pauses it
+    await expect(page.getByRole('button', { name: 'Make my editable copy' })).toBeVisible();
   });
 
   test("another user's workspace and funnel look like they do not exist", async ({ page, browser }) => {

@@ -7,12 +7,29 @@ import { useState } from 'react';
 import { api } from '@/lib/api';
 import { useWorkspace } from '@/lib/queries';
 
-export function AdminHeader({ ws }: { ws: string }) {
+/** `wide`: for pages whose content uses a wider container (the funnel editor), so the header lines up with it. */
+export function AdminHeader({ ws, wide = false }: { ws: string; wide?: boolean }) {
+  const width = wide ? { maxWidth: 1480 } : undefined;
   const section = usePathname().includes('/experiments') ? 'experiments' : 'funnels';
   const router = useRouter();
   const queryClient = useQueryClient();
   const { data: me, workspace } = useWorkspace(ws);
   const [error, setError] = useState<string | null>(null);
+
+  const [copying, setCopying] = useState(false);
+  /** From the read-only demo to a personal copy of it, on the same section (ids differ between copies). */
+  async function makeCopy() {
+    setError(null);
+    setCopying(true);
+    try {
+      const { workspace: copy } = await api<{ workspace: string }>('/auth/sandbox', { method: 'POST' });
+      queryClient.clear();
+      router.push(section === 'experiments' ? `/admin/${copy}/experiments` : `/admin/${copy}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not make a copy');
+      setCopying(false);
+    }
+  }
 
   async function logout() {
     setError(null);
@@ -29,7 +46,7 @@ export function AdminHeader({ ws }: { ws: string }) {
 
   return (
     <header style={{ borderBottom: '1px solid var(--border)', background: 'var(--surface)' }}>
-      <div className="container row" style={{ justifyContent: 'space-between', paddingBlock: 12 }}>
+      <div className="container row" style={{ ...width, justifyContent: 'space-between', paddingBlock: 12 }}>
         <div className="row">
           <Link href={`/admin/${ws}`} style={{ fontWeight: 700, color: 'var(--text)', textDecoration: 'none' }}>
             Funnel Lab
@@ -57,6 +74,18 @@ export function AdminHeader({ ws }: { ws: string }) {
           <button className="btn" onClick={logout}>Sign out</button>
         </div>
       </div>
+      {workspace?.readOnly && (
+        <div style={{ background: '#fff4e5', borderTop: '1px solid #f5dfb8' }}>
+          <div className="container row" style={{ ...width, justifyContent: 'space-between', paddingBlock: 10 }}>
+            <span className="small" style={{ color: '#6b4300' }}>
+              This shared demo is read-only, so the buttons below are off. Make your own copy to create, edit, start and pause anything.
+            </span>
+            <button className="btn btn-primary" onClick={makeCopy} disabled={copying}>
+              {copying ? 'Making your copy…' : 'Make my editable copy'}
+            </button>
+          </div>
+        </div>
+      )}
     </header>
   );
 }

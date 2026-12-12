@@ -64,8 +64,9 @@ target who takes part. Copy tests are removed; one model remains.
   conditions or traffic. The hash stays: the same visitor gets the same group on any server.
 - **The first step stays put:** publishing a different first step (id, type, options) of a funnel in a running or paused
   test is refused. The entry funnel must open with a choice or info step: answers leave the browser only for choices.
-- **Statuses:** draft → running ⇄ paused. Groups and shares freeze at the first start; name, traffic and conditions can
-  change while paused. A paused test keeps its participants' groups and admits nobody new.
+- **Statuses:** draft → running ⇄ paused. Name, traffic and conditions change in place while paused. New groups or shares
+  after a start restart the test (participants and results cleared, back to draft): mixing two splits in one result
+  would bias it. (First version: groups froze at the first start; reviewers trying the demo found that a dead end.) A paused test keeps its participants' groups and admits nobody new.
 - **Consequences:** one extra request on the entry funnel's first step (`running`, while the visitor reads), and an
   `assign` round trip only when a test runs (≤ 1.5 s, else the visitor stays in the entry funnel). Purchases count in
   any funnel of the test.

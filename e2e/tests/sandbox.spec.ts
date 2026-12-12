@@ -41,4 +41,22 @@ test.describe('demo sandbox', () => {
     await page.getByRole('button', { name: 'Save draft' }).click();
     await expect(page.getByRole('status')).toHaveText('Saved');
   });
+
+  test('from the read-only demo, one click makes an editable copy; new groups start a test over', async ({ page }) => {
+    await page.goto('/admin/login');
+    await page.getByRole('button', { name: 'Look around the read-only demo' }).click();
+    await page.waitForURL('**/admin/demo');
+    await page.getByRole('navigation', { name: 'Sections' }).getByRole('link', { name: 'A/B tests' }).click();
+    await page.getByRole('button', { name: 'Make my editable copy' }).click();
+    await page.waitForURL(/\/admin\/try-[0-9a-f]+\/experiments$/);
+
+    await page.getByRole('button', { name: 'Pause Short quiz vs full quiz' }).click();
+    await page.getByRole('link', { name: 'Short quiz vs full quiz' }).click();
+    await page.getByLabel('Group A share, percent').fill('70');
+    await page.getByLabel('Group B share, percent').fill('30');
+    page.once('dialog', (d) => void d.accept());
+    await page.getByRole('button', { name: 'Save settings' }).click();
+    await expect(page.getByText('Draft', { exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Start test' })).toBeEnabled();
+  });
 });

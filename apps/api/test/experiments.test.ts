@@ -99,17 +99,20 @@ describe('experiments', () => {
     await as(ctx.http().patch(`${tests}/${runningId}`).set('Origin', ORIGIN)).send(settings({ traffic: 50 })).expect(409); // pause first
     await as(ctx.http().delete(`${tests}/${runningId}`).set('Origin', ORIGIN)).expect(409);
     await as(post(`${tests}/${runningId}/pause`)).expect(200);
-    // Paused: traffic and conditions may change, the groups may not (the sample would be mixed).
+    // Paused: traffic and conditions change in place; new groups start the test over (the sample would be mixed).
     const edited = (await as(ctx.http().patch(`${tests}/${runningId}`).set('Origin', ORIGIN)).send(settings({ traffic: 50, conditions: [{ type: 'utm', param: 'utm_source', value: 'test' }] })).expect(200)).body;
     expect(edited).toMatchObject({ status: 'paused', traffic: 50 });
     const regrouped = settings({ variants: [{ key: 'A', funnelId, weight: 70 }, settings().variants[1]!] });
     regrouped.variants[1] = { ...regrouped.variants[1]!, weight: 30 };
-    await as(ctx.http().patch(`${tests}/${runningId}`).set('Origin', ORIGIN)).send(regrouped).expect(409);
+    await ctx.prisma.assignment.create({ data: { experimentId: runningId, visitorId: randomUUID(), variant: 'A' } });
+    const restarted = (await as(ctx.http().patch(`${tests}/${runningId}`).set('Origin', ORIGIN)).send(regrouped).expect(200)).body;
+    expect(restarted).toMatchObject({ status: 'draft', startedAt: null, participants: 0 });
+    expect(restarted.variants.map((v: { weight: number }) => v.weight)).toEqual([70, 30]);
     // A draft can change anything.
     await as(ctx.http().patch(`${tests}/${otherId}`).set('Origin', ORIGIN)).send(regrouped).expect(200);
 
     const list = (await as(ctx.http().get(tests)).expect(200)).body as { id: string; status: string }[];
-    expect(list.map((e) => e.status).sort()).toEqual(['draft', 'paused']);
+    expect(list.map((e) => e.status).sort()).toEqual(['draft', 'draft']);
     await as(ctx.http().delete(`${tests}/${runningId}`).set('Origin', ORIGIN)).expect(204);
     await as(ctx.http().get(`${tests}/${runningId}`)).expect(404);
   });
@@ -179,6 +182,19 @@ describe('experiments', () => {
     // An answer condition must name an option the first step has.
     const ghost = (await post(tests).set('Cookie', cookie).send(settings({ conditions: [{ type: 'answer', optionIds: ['fly'] }] })).expect(201)).body;
     expect((await post(`${tests}/${ghost.id}/start`).set('Cookie', cookie).expect(409)).body.detail).toMatch(/options/);
+  });
+
+  it('a test row cached by another process (paused there, groups changed) admits nobody new', async () => {
+    const { cookie, funnelId, tests, settings } = await twoFunnels();
+    const exp = (await post(tests).set('Cookie', cookie).send(settings()).expect(201)).body;
+    await post(`${tests}/${exp.id}/start`).set('Cookie', cookie).expect(200);
+    await assign(funnelId, randomUUID()); // this process now caches the running row
+    // Another process pauses it and changes the groups: this process's cache does not hear about it.
+    await ctx.prisma.experiment.update({ where: { id: exp.id }, data: { status: 'paused' } });
+    let joined = 0;
+    for (let i = 0; i < 10; i++) if ((await assign(funnelId, randomUUID())).body.experiment) joined++;
+    expect(joined).toBe(0);
+    expect(await ctx.prisma.assignment.count({ where: { experimentId: exp.id } })).toBe(1);
   });
 
   it('results: assigned visitors and their confirmed purchases per group, compared with the control', async () => {
