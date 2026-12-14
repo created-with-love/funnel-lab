@@ -1,7 +1,11 @@
 import type { Metadata } from 'next';
 import { Suspense } from 'react';
 import { tryGetLiveFunnel } from '@/lib/public-api';
-import { NO_FUNNEL, ThankYou, type ThanksFunnel } from './thank-you';
+import { DEFAULT_THANK_YOU } from '@funnel-lab/contracts';
+import { ThankYou, type ThanksFunnel } from './thank-you';
+
+/** Before the API answers (or without it): the default look and copy. */
+const NO_FUNNEL: ThanksFunnel = { theme: null, plans: {}, copy: DEFAULT_THANK_YOU };
 
 export const metadata: Metadata = { title: 'Thank you', robots: { index: false } };
 
@@ -22,6 +26,7 @@ async function Themed({ ws, slug }: { ws: string; slug: string }) {
   const funnel: ThanksFunnel = {
     theme: { ...live.config.theme, onPrimary: textOn(live.config.theme.primary) },
     plans: paywall?.type === 'paywall' ? Object.fromEntries(paywall.plans.map((p) => [p.id, p.title])) : {},
+    copy: live.config.thankYou ?? DEFAULT_THANK_YOU,
   };
   return <ThankYou funnel={funnel} />;
 }

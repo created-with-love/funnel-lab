@@ -1,12 +1,12 @@
 'use client';
 
-import type { CheckoutState } from '@funnel-lab/contracts';
+import type { CheckoutState, ThankYou as ThankYouCopy } from '@funnel-lab/contracts';
 import { useSearchParams } from 'next/navigation';
 import { type CSSProperties, useEffect, useState } from 'react';
 import styles from './thanks.module.css';
 
-export type ThanksFunnel = { theme: { primary: string; radius: number; onPrimary: string } | null; plans: Record<string, string> };
-export const NO_FUNNEL: ThanksFunnel = { theme: null, plans: {} };
+/** `copy`: the funnel's thank-you text (or the default), shown once the payment is confirmed. */
+export type ThanksFunnel = { theme: { primary: string; radius: number; onPrimary: string } | null; plans: Record<string, string>; copy: ThankYouCopy };
 
 const POLL_MS = 1000;
 /** After this, say so, but keep checking (every 5 s): the webhook may still arrive, e.g. after a worker restart. */
@@ -59,7 +59,7 @@ export function ThankYou({ funnel }: { funnel: ThanksFunnel }) {
     body = 'If you were charged, you will get an email receipt from the payment provider.';
   } else if (sub?.access) {
     view = 'success';
-    title = "You're in!";
+    title = funnel.copy.title;
     body = sub.status === 'trialing' ? `Your free trial is active until ${until}.` : `Your plan is active until ${until}.`;
   } else if (sub) {
     view = 'problem';
@@ -121,29 +121,17 @@ export function ThankYou({ funnel }: { funnel: ThanksFunnel }) {
           </dl>
 
           <section className={styles.steps} aria-labelledby="next-steps">
-            <h2 id="next-steps">Get started in 3 steps</h2>
+            <h2 id="next-steps">{funnel.copy.steps.length === 1 ? 'Next step' : `Get started in ${funnel.copy.steps.length} steps`}</h2>
             <ol>
-              <li>
-                <span className={styles.num}>1</span>
-                <div>
-                  <strong>Check your inbox</strong>
-                  <p>Your receipt and a sign-in link are on their way to the email you used at checkout.</p>
-                </div>
-              </li>
-              <li>
-                <span className={styles.num}>2</span>
-                <div>
-                  <strong>Open the app</strong>
-                  <p>Install it on iOS or Android and sign in with the same email: no password needed.</p>
-                </div>
-              </li>
-              <li>
-                <span className={styles.num}>3</span>
-                <div>
-                  <strong>Start day 1 of your plan</strong>
-                  <p>It is built from your quiz answers. Ten minutes a day is enough.</p>
-                </div>
-              </li>
+              {funnel.copy.steps.map((s, i) => (
+                <li key={i}>
+                  <span className={styles.num}>{i + 1}</span>
+                  <div>
+                    <strong>{s.title}</strong>
+                    {s.text && <p>{s.text}</p>}
+                  </div>
+                </li>
+              ))}
             </ol>
           </section>
           <p className={styles.note}>Demo funnel: no real app or email is behind these steps.</p>

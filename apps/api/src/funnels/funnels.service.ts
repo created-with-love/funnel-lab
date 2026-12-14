@@ -1,4 +1,4 @@
-import { ConflictException, Injectable, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import {
   firstStepSignature,
   FunnelConfig,
@@ -7,11 +7,15 @@ import {
   type CreateFunnelRequest,
   type DailyStats,
   type FunnelDetail,
+  type FunnelReport,
   type FunnelStats,
+  type FunnelVersionSummary,
   type FunnelSummary,
   type PublishResult,
   type UpdateFunnelRequest,
 } from '@funnel-lab/contracts';
+
+const DAY_MS = 24 * 3600_000;
 import type { WorkspaceContext } from '../common/http';
 import { RollupService } from '../analytics/rollup.service';
 import { OutboxService } from '../outbox/outbox.service';
@@ -196,6 +200,66 @@ export class FunnelsService {
     const steps = config.steps.map((s) => ({ stepId: s.id, views: count(s.id, 'step_view'), completes: count(s.id, 'step_complete') }));
     const paywall = config.steps.find((s) => s.type === 'paywall');
     return { days, version, visitors: totals[0]?.visitors ?? 0, steps, checkoutStarts: paywall ? count(paywall.id, 'checkout_start') : 0, purchases };
+  }
+
+  /**
+   * Drop-off report over [from, to] (UTC days, at most 90): the live version's steps in order with their visitors
+   * from the daily rollup, then checkouts opened and confirmed. The rollup runs every minute, two minutes behind.
+   */
+  async report(workspaceId: string, id: string, from: string, to: string): Promise<FunnelReport> {
+    const funnel = await this.find(workspaceId, id);
+    const [start, end] = [new Date(`${from}T00:00:00Z`), new Date(`${to}T00:00:00Z`)];
+    // A round trip catches impossible days too: 2026-02-31 parses as March 3.
+    const real = (d: Date, text: string) => !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === text;
+    if (!real(start, from) || !real(end, to)) {
+      throw new BadRequestException('Dates must be YYYY-MM-DD');
+    }
+    if (end < start) throw new BadRequestException('The range ends before it starts');
+    if (end.getTime() - start.getTime() > 89 * DAY_MS) throw new BadRequestException('At most 90 days');
+    const empty = { from, to, version: funnel.publishedVersion, steps: [], checkoutStarts: 0, purchases: 0 };
+    if (funnel.publishedVersion === null) return empty;
+    const { value: config } = await this.publicFunnels.versionConfig(id, funnel.publishedVersion);
+    if (!config) return empty;
+    const until = new Date(end.getTime() + DAY_MS);
+    const [rows, checkouts] = await Promise.all([
+      this.prisma.dailyFunnelStat.groupBy({ by: ['stepId'], where: { funnelId: id, day: { gte: start, lte: end } }, _sum: { views: true } }),
+      this.prisma.checkout.groupBy({ by: ['status'], where: { funnelId: id, createdAt: { gte: start, lt: until } }, _count: true }),
+    ]);
+    const visitors = (stepId: string) => rows.find((r) => r.stepId === stepId)?._sum.views ?? 0;
+    const opened = checkouts.reduce((n, c) => n + c._count, 0);
+    return {
+      from,
+      to,
+      version: funnel.publishedVersion,
+      steps: config.steps.map((s) => {
+        // Loss is only meaningful from the single step that leads here: a branch or a merge has no one "previous".
+        const from = [...new Set(config.routes.filter((r) => r.to === s.id).map((r) => r.from))];
+        return { stepId: s.id, title: s.title, type: s.type, visitors: visitors(s.id), previous: from.length === 1 ? from[0]! : null };
+      }),
+      checkoutStarts: opened,
+      purchases: checkouts.find((c) => c.status === 'completed')?._count ?? 0,
+    };
+  }
+
+  /** Published versions, newest first (the last 50): what each looked like, to load one back into the draft. */
+  async versions(workspaceId: string, id: string): Promise<FunnelVersionSummary[]> {
+    const funnel = await this.find(workspaceId, id);
+    const rows = await this.prisma.funnelVersion.findMany({ where: { funnelId: id }, orderBy: { version: 'desc' }, take: 50 });
+    return rows.map((r) => ({
+      version: r.version,
+      publishedAt: r.publishedAt.toISOString(),
+      steps: (r.config as { steps?: unknown[] }).steps?.length ?? 0,
+      live: r.version === funnel.publishedVersion,
+    }));
+  }
+
+  /** One published version's config: the editor loads it as unsaved changes, and a save makes it the draft. */
+  async version(workspaceId: string, id: string, version: number): Promise<FunnelDraft> {
+    await this.find(workspaceId, id);
+    if (version < 1 || version > 2_147_483_647) throw new NotFoundException('No such version'); // int4 column
+    const row = await this.prisma.funnelVersion.findUnique({ where: { funnelId_version: { funnelId: id, version } } });
+    if (!row) throw new NotFoundException('No such version');
+    return FunnelDraft.parse(row.config);
   }
 
   /** Per-day trend from the rollup table. Empty until the funnel is published. */

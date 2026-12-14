@@ -4,7 +4,7 @@ import { CreateFunnelRequest, firstStepSignature, FunnelDraft, validateFunnelGra
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { AdminHeader } from '@/components/admin-header';
 import { CopyActions } from '@/components/funnel-editor/copy-actions';
 import { FunnelTestsCard } from '@/components/funnel-editor/funnel-tests';
@@ -12,7 +12,9 @@ import { JsonEditor, lineOfPath, syntaxErrorLine } from '@/components/funnel-edi
 import editor from '@/components/funnel-editor/funnel-editor.module.css';
 import { StepForm } from '@/components/funnel-editor/step-form';
 import { StepPreview } from '@/components/funnel-editor/step-preview';
-import { ViewsCard } from '@/components/funnel-editor/views';
+import { ReportCard } from '@/components/funnel-editor/report';
+import { ThankYouForm } from '@/components/funnel-editor/thank-you-form';
+import { VersionsCard } from '@/components/funnel-editor/versions';
 import { api, ApiError } from '@/lib/api';
 import { isUuid, keys, useExperiments, useFunnel, useWorkspace } from '@/lib/queries';
 import { useUnsavedChanges } from '@/lib/use-unsaved-changes';
@@ -65,6 +67,8 @@ function formable(json: unknown): json is FunnelDraft {
   });
 }
 
+const JSON_OPEN_KEY = 'fl_json_open';
+
 function Editor({ ws, funnel, canEdit, onReload }: { ws: string; funnel: FunnelDetail; canEdit: boolean; onReload: () => Promise<void> }) {
   const queryClient = useQueryClient();
   // The copy this editor started from. Background refetches update `funnel` (badges), but the lock and the
@@ -76,6 +80,25 @@ function Editor({ ws, funnel, canEdit, onReload }: { ws: string; funnel: FunnelD
   const [message, setMessage] = useState<{ tone: 'error' | 'ok'; text: string; issues?: GraphIssue[] } | null>(null);
   const [conflict, setConflict] = useState(false);
   const [step, setStep] = useState(0); // the step open in the form
+  // The JSON is for power users: closed by default, the choice kept in this browser (read after mount: no SSR mismatch).
+  const [jsonOpen, setJsonOpen] = useState(false);
+  useEffect(() => {
+    try {
+      setJsonOpen(localStorage.getItem(JSON_OPEN_KEY) === '1');
+    } catch {
+      // storage blocked: closed
+    }
+  }, []);
+  const toggleJson = () => {
+    setJsonOpen((open) => {
+      try {
+        localStorage.setItem(JSON_OPEN_KEY, open ? '0' : '1');
+      } catch {
+        // storage blocked: only this page remembers
+      }
+      return !open;
+    });
+  };
   const result = useMemo(() => check(text), [text]);
   // Same rule as the API (trimmed, 1–80 characters), checked before a round trip to a 422.
   const nameCheck = CreateFunnelRequest.shape.name.safeParse(name);
@@ -147,6 +170,7 @@ function Editor({ ws, funnel, canEdit, onReload }: { ws: string; funnel: FunnelD
   }, [result, text]);
   const badSteps = new Set(issues.filter((i) => i.path[0] === 'steps' && typeof i.path[1] === 'number').map((i) => i.path[1] as number));
   const formDraft = result.kind === 'graph' ? result.draft : result.kind === 'shape' && formable(result.json) ? result.json : null;
+  const showJson = jsonOpen || !formDraft;
   const status =
     result.kind === 'json'
       ? { ok: false, text: 'Not valid JSON' }
@@ -212,7 +236,7 @@ function Editor({ ws, funnel, canEdit, onReload }: { ws: string; funnel: FunnelD
         {/* Never published: no views to show, and the tests card takes the whole row instead of leaving a gap. */}
         {funnel.publishedVersion !== null && (
           <div style={{ flex: '1 1 320px' }}>
-            <ViewsCard ws={ws} id={funnel.id} live />
+            <ReportCard ws={ws} id={funnel.id} />
           </div>
         )}
         <div style={{ flex: '1 1 320px' }}>
@@ -229,9 +253,17 @@ function Editor({ ws, funnel, canEdit, onReload }: { ws: string; funnel: FunnelD
       </label>
       {nameError && <p id="name-error" className="error" style={{ margin: '-8px 0 0' }}>{nameError}</p>}
 
-      <div className={editor.layout}>
-        <div className="card stack">
-          <h3 style={{ margin: 0 }}>Config (JSON)</h3>
+      <div className={`${editor.layout} ${showJson ? '' : editor.layoutNoJson}`}>
+        {showJson && <div className="card stack">
+          <div className="row" style={{ justifyContent: 'space-between' }}>
+            <h3 style={{ margin: 0 }}>Config (JSON)</h3>
+            {/* A syntax error keeps it open: the form cannot show a config it cannot read. */}
+            {formDraft && (
+              <button className="btn btn-small" aria-expanded="true" onClick={toggleJson}>
+                Hide JSON config
+              </button>
+            )}
+          </div>
           <JsonEditor text={text} onChange={editText} readOnly={!canEdit} errorLines={errorLines} status={status} />
           {issues.length > 0 && (
             <ul className="small" style={{ margin: 0, paddingLeft: 18 }} aria-label="Problems">
@@ -240,18 +272,53 @@ function Editor({ ws, funnel, canEdit, onReload }: { ws: string; funnel: FunnelD
               ))}
             </ul>
           )}
-        </div>
+        </div>}
         <div className="card stack">
-          <h3 style={{ margin: 0 }}>Fields</h3>
+          <div className="row" style={{ justifyContent: 'space-between' }}>
+            <h3 style={{ margin: 0 }}>Fields</h3>
+            {!showJson && (
+              <span className="row" style={{ gap: 8 }}>
+                {issues.length > 0 && <span className="error small">{issues.length} problem{issues.length === 1 ? '' : 's'} in the config</span>}
+                <button className="btn btn-small" aria-expanded="false" onClick={toggleJson}>
+                  Show JSON config
+                </button>
+              </span>
+            )}
+          </div>
           {formDraft ? (
             <StepForm draft={formDraft} readOnly={!canEdit} badSteps={badSteps} selected={step} onSelect={setStep} onChange={(d) => editText(JSON.stringify(d, null, 2))} />
           ) : (
-            <p className="muted small" style={{ margin: 0 }}>Fix the JSON on the left to edit it field by field here.</p>
+            <p className="muted small" style={{ margin: 0 }}>Fix the JSON to edit it field by field here.</p>
           )}
         </div>
         <div className={`card stack ${editor.sticky}`}>
           <h3 style={{ margin: 0 }}>Preview · step {Math.min(step, (formDraft?.steps.length ?? 1) - 1) + 1}</h3>
           {formDraft ? <StepPreview draft={formDraft} index={step} /> : <p className="muted small" style={{ margin: 0 }}>Shows up once the JSON is valid.</p>}
+        </div>
+      </div>
+
+      <div className="row" style={{ alignItems: 'stretch' }}>
+        <div className="card stack" style={{ flex: '1 1 420px' }}>
+          <h3 style={{ margin: 0 }}>Thank-you page</h3>
+          <p className="muted small" style={{ margin: 0 }}>Shown after the payment provider confirms the purchase.</p>
+          {formDraft ? (
+            <ThankYouForm draft={formDraft} readOnly={!canEdit} onChange={(d) => editText(JSON.stringify(d, null, 2))} />
+          ) : (
+            <p className="muted small" style={{ margin: 0 }}>Fix the JSON above to edit it here.</p>
+          )}
+        </div>
+        <div style={{ flex: '1 1 320px' }}>
+          <VersionsCard
+            ws={ws}
+            id={funnel.id}
+            dirty={stale || conflict ? 'stale' : dirty}
+            canEdit={canEdit}
+            onLoad={(draft, version) => {
+              setText(JSON.stringify(draft, null, 2));
+              setStep(0);
+              setMessage({ tone: 'ok', text: `Version ${version} loaded into the editor: review it, then Save draft to keep it (Publish makes it live).` });
+            }}
+          />
         </div>
       </div>
     </div>

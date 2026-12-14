@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { config } from './helpers';
+import { config, showConfig } from './helpers';
 
 test.describe('demo sandbox', () => {
   test('a visitor gets their own demo: start and pause tests, edit a funnel field by field or as JSON', async ({ page }) => {
@@ -28,6 +28,7 @@ test.describe('demo sandbox', () => {
 
     // A field edited in the form lands in the JSON.
     await page.getByLabel('Title').fill('What brings you here?');
+    await showConfig(page); // closed by default: the form is enough for most edits
     expect(JSON.parse(await config(page).inputValue()).steps[0].title).toBe('What brings you here?');
     await expect(page.getByTestId('json-status')).toHaveText(/Valid/);
 
@@ -35,7 +36,7 @@ test.describe('demo sandbox', () => {
     const good = await config(page).inputValue();
     await config(page).fill(good.replace('"steps": [', '"steps": [,'));
     await expect(page.getByTestId('json-status')).toHaveText(/Not valid JSON/);
-    await expect(page.getByText('Fix the JSON on the left to edit it field by field here.')).toBeVisible();
+    await expect(page.getByText('Fix the JSON to edit it field by field here.')).toBeVisible();
     await expect(page.getByRole('button', { name: 'Save draft' })).toBeDisabled();
     await config(page).fill(good);
     await page.getByRole('button', { name: 'Save draft' }).click();

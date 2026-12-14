@@ -1,6 +1,6 @@
 'use client';
 
-import type { DailyStats, Experiment, ExperimentSummary, FunnelDetail, FunnelStats, FunnelSummary, Me } from '@funnel-lab/contracts';
+import type { DailyStats, Experiment, ExperimentSummary, FunnelDetail, FunnelReport, FunnelSummary, FunnelVersionSummary, Me } from '@funnel-lab/contracts';
 import { useQuery } from '@tanstack/react-query';
 import { api } from './api';
 
@@ -13,14 +13,18 @@ export const keys = {
 
 export const useMe = () => useQuery({ queryKey: keys.me, queryFn: () => api<Me>('/me') });
 export const useFunnels = (ws: string) => useQuery({ queryKey: keys.funnels(ws), queryFn: () => api<FunnelSummary[]>(`/workspaces/${ws}/funnels`) });
-/** Visitors per step of the live version. Refreshed every 30 s while the editor is open. */
-export const useFunnelStats = (ws: string, id: string, enabled: boolean) =>
+/** Drop-off over [from, to] from the daily rollup (refreshed by the worker every minute). */
+export const useFunnelReport = (ws: string, id: string, from: string, to: string) =>
   useQuery({
-    queryKey: [...keys.funnel(ws, id), 'stats'] as const,
-    queryFn: () => api<FunnelStats>(`/workspaces/${ws}/funnels/${id}/stats`),
-    enabled,
-    refetchInterval: 30_000,
+    queryKey: [...keys.funnel(ws, id), 'report', from, to] as const,
+    queryFn: () => api<FunnelReport>(`/workspaces/${ws}/funnels/${id}/report?from=${from}&to=${to}`),
+    refetchInterval: 60_000,
+    placeholderData: (previous) => previous, // a new range keeps the old numbers on screen until it loads
   });
+
+/** Published versions, newest first. */
+export const useFunnelVersions = (ws: string, id: string) =>
+  useQuery({ queryKey: [...keys.funnel(ws, id), 'versions'] as const, queryFn: () => api<FunnelVersionSummary[]>(`/workspaces/${ws}/funnels/${id}/versions`) });
 
 /** Visitors per day from the rollup (refreshed by the worker every minute). */
 export const useDailyStats = (ws: string, id: string, enabled: boolean) =>

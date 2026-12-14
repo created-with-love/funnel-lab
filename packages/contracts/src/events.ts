@@ -50,3 +50,24 @@ export const FunnelStats = z.object({
   purchases: z.number().int(),
 });
 export type FunnelStats = z.infer<typeof FunnelStats>;
+
+/**
+ * Drop-off over a date range, from the daily rollup (ADR-006). A step's number is the sum of its daily unique
+ * visitors: a visitor who comes back on another day counts on each day. Fine for where people drop off, not a
+ * count of people.
+ */
+export const FunnelReport = z.object({
+  from: z.string(),
+  to: z.string(),
+  /** The live version: its steps (and order) are the rows. */
+  version: z.number().int().nullable(),
+  /** `previous`: the only step that leads here (loss is measured from it); null for the first step or a merge of branches. */
+  steps: z.array(z.object({ stepId: z.string(), title: z.string(), type: z.string(), visitors: z.number().int(), previous: z.string().nullable() })),
+  /** Checkouts opened and confirmed by the provider in the range (UTC days), from the checkout table. */
+  checkoutStarts: z.number().int(),
+  purchases: z.number().int(),
+});
+export type FunnelReport = z.infer<typeof FunnelReport>;
+
+export const FunnelVersionSummary = z.object({ version: z.number().int(), publishedAt: z.string(), steps: z.number().int(), live: z.boolean() });
+export type FunnelVersionSummary = z.infer<typeof FunnelVersionSummary>;

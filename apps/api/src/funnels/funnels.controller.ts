@@ -43,6 +43,21 @@ export class FunnelsController {
     return this.funnels.daily(ws.id, id, Math.min(Math.max(days, 1), 90));
   }
 
+  @Get(':id/report')
+  report(@CurrentWorkspace() ws: WorkspaceContext, @Param('id', ParseUUIDPipe) id: string, @Query('from') from = '', @Query('to') to = '') {
+    return this.funnels.report(ws.id, id, String(from), String(to));
+  }
+
+  @Get(':id/versions')
+  versions(@CurrentWorkspace() ws: WorkspaceContext, @Param('id', ParseUUIDPipe) id: string) {
+    return this.funnels.versions(ws.id, id);
+  }
+
+  @Get(':id/versions/:version')
+  version(@CurrentWorkspace() ws: WorkspaceContext, @Param('id', ParseUUIDPipe) id: string, @Param('version', ParseIntPipe) version: number) {
+    return this.funnels.version(ws.id, id, version);
+  }
+
   @Patch(':id')
   update(
     @CurrentWorkspace() ws: WorkspaceContext,

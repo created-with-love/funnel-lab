@@ -21,8 +21,16 @@ export async function createFunnel(page: Page, name: string): Promise<string> {
   await page.getByLabel('New funnel').fill(name);
   await page.getByRole('button', { name: 'Create funnel' }).click();
   await page.waitForURL(/\/funnels\/[0-9a-f-]{36}$/);
-  await expect(page.getByLabel('Config (JSON)')).toBeVisible();
+  await showConfig(page);
   return page.url().split('/').pop()!;
+}
+
+/** The JSON config is closed by default; opening it is remembered in this browser context. */
+export async function showConfig(page: Page) {
+  const show = page.getByRole('button', { name: 'Show JSON config' });
+  await expect(show.or(page.getByLabel('Config (JSON)'))).toBeVisible();
+  if (await show.isVisible()) await show.click();
+  await expect(page.getByLabel('Config (JSON)')).toBeVisible();
 }
 
 export const config = (page: Page) => page.getByLabel('Config (JSON)');

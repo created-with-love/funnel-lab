@@ -62,6 +62,10 @@
 /* Funnel page: JSON | fields | preview on wide screens; the preview drops below on narrower ones. */
 .layout { display: grid; gap: 16px; align-items: start; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 340px; }
 .layout > * { min-width: 0; }
+.layout.layoutNoJson { grid-template-columns: minmax(0, 1fr) 380px; }
 .sticky { position: sticky; top: 16px; }
 @media (max-width: 1240px) { .layout { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } .layout > :last-child { grid-column: 1 / -1; max-width: 420px; } .sticky { position: static; } }
-@media (max-width: 760px) { .layout { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 1240px) { .layout.layoutNoJson > :last-child { grid-column: auto; max-width: none; } }
+@media (max-width: 760px) { .layout, .layout.layoutNoJson { grid-template-columns: minmax(0, 1fr); } }
+.report td:first-child { min-width: 180px; }
+.report tr[data-kind='checkout'] td, .report tr[data-kind='payment'] td { border-top: 1px dashed var(--border, #e3e5ec); }

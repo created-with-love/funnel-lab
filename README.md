@@ -56,7 +56,8 @@ A full-stack portfolio project: **Next.js 16 · NestJS 12 · PostgreSQL · Redis
   and p-value (two-proportion z-test; a seeded bootstrap for revenue), a **sample ratio mismatch** alarm and the
   sample size still needed, so nobody calls a test early. The math lives in `packages/stats`, tested against statistical tables.
 - **Daily rollup** (ADR-006): a worker job recounts only the days that received events (watermark), because unique visitors
-  do not add up; the editor shows a 14-day trend from it.
+  do not add up; the funnel page's drop-off report reads it for any date range (≤ 90 days). Published versions load
+  back into the editor; the thank-you page's copy is part of the funnel config.
 - **One trace from the click to the processed webhook** (OpenTelemetry, ADR-008): the trace context rides along in the
   outbox row and the queue job, so a payment shows as one tree across Next.js, the API, the worker and the webhook.
 

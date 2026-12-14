@@ -295,3 +295,49 @@ describe('funnel templates and copies', () => {
     expect(again.slug).toBe('quiz-copy-2');
   });
 });
+
+describe('funnel report and versions', () => {
+  it('drop-off per live step from the rollup over a date range, with checkouts; published versions load back', async () => {
+    const { cookie, ws, funnel } = await ownerWithFunnel();
+    const base = `/v1/workspaces/${ws}/funnels/${funnel.id}`;
+    expect((await get(`${base}/report?from=2026-12-01&to=2026-12-07`, cookie).expect(200)).body).toMatchObject({ version: null, steps: [] });
+    await post(`${base}/publish`, cookie).send({ revision: 0 }).expect(201);
+    const day = (d: string) => new Date(`${d}T00:00:00Z`);
+    await ctx.prisma.dailyFunnelStat.createMany({
+      data: [
+        { funnelId: funnel.id, day: day('2026-12-01'), stepId: 'goal', views: 10 },
+        { funnelId: funnel.id, day: day('2026-12-02'), stepId: 'goal', views: 5 },
+        { funnelId: funnel.id, day: day('2026-12-02'), stepId: 'focus', views: 6 },
+        { funnelId: funnel.id, day: day('2026-12-09'), stepId: 'goal', views: 100 }, // outside the range
+      ],
+    });
+    const at = new Date('2026-12-03T12:00:00Z');
+    for (const status of ['open', 'completed'] as const) {
+      await ctx.prisma.checkout.create({
+        data: { id: crypto.randomUUID(), funnelId: funnel.id, version: 1, planId: 'monthly', email: 'a@example.com', provider: 'fake', providerRef: crypto.randomUUID(), url: 'https://x', status, createdAt: at },
+      });
+    }
+    const report = (await get(`${base}/report?from=2026-12-01&to=2026-12-07`, cookie).expect(200)).body;
+    expect(report.steps[0]).toMatchObject({ stepId: 'goal', type: 'single', visitors: 15 });
+    expect(report.steps.find((s: { stepId: string }) => s.stepId === 'focus').visitors).toBe(6);
+    expect(report).toMatchObject({ version: 1, checkoutStarts: 2, purchases: 1 });
+    await get(`${base}/report?from=2026-12-07&to=2026-12-01`, cookie).expect(400);
+    await get(`${base}/report?from=2026-01-01&to=2026-12-01`, cookie).expect(400);
+    await get(`${base}/report?from=yesterday&to=2026-12-01`, cookie).expect(400);
+    await get(`${base}/report?from=2026-02-31&to=2026-03-05`, cookie).expect(400);
+    expect(report.steps[0].previous).toBeNull();
+    expect(report.steps.find((s: { stepId: string }) => s.stepId === 'focus').previous).toBeNull(); // a merge of two branches
+    expect(report.steps.find((s: { stepId: string }) => s.stepId === 'time').previous).toBe('focus');
+
+    // Versions: newest first, the live one marked; one loads back with its thank-you copy.
+    const draft = { ...fitnessQuizTemplate, thankYou: { title: 'Welcome aboard', steps: [{ title: 'Open the app', text: '' }] } };
+    const { revision } = (await get(base, cookie).expect(200)).body;
+    const saved = await patch(base, cookie).send({ revision, draft }).expect(200);
+    await post(`${base}/publish`, cookie).send({ revision: saved.body.revision }).expect(201);
+    const versions = (await get(`${base}/versions`, cookie).expect(200)).body;
+    expect(versions.map((v: { version: number; live: boolean }) => [v.version, v.live])).toEqual([[2, true], [1, false]]);
+    expect((await get(`${base}/versions/2`, cookie).expect(200)).body.thankYou.title).toBe('Welcome aboard');
+    expect((await get(`${base}/versions/1`, cookie).expect(200)).body.thankYou).toBeUndefined();
+    await get(`${base}/versions/99999999999`, cookie).expect(404);
+  });
+});

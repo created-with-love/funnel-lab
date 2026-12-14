@@ -76,8 +76,28 @@ export const Theme = z.object({
   radius: z.number().int().min(0).max(24).default(12),
 });
 
+/**
+ * The page after a confirmed payment. Optional: without it the page shows the default copy (`DEFAULT_THANK_YOU`).
+ * Plain text only, like every visitor-facing string.
+ */
+const visible = (max: number) => safeString(max).regex(/\S/, 'Enter some text');
+export const ThankYou = z.object({
+  title: visible(80),
+  steps: z.array(z.object({ title: visible(60), text: safeString(200) })).min(1).max(3),
+});
+export type ThankYou = z.infer<typeof ThankYou>;
+export const DEFAULT_THANK_YOU: ThankYou = {
+  title: "You're in!",
+  steps: [
+    { title: 'Check your inbox', text: 'Your receipt and a sign-in link are on their way to the email you used at checkout.' },
+    { title: 'Open the app', text: 'Install it on iOS or Android and sign in with the same email: no password needed.' },
+    { title: 'Start day 1 of your plan', text: 'It is built from your quiz answers. Ten minutes a day is enough.' },
+  ],
+};
+
 export const FunnelDraft = z.object({
   theme: Theme,
+  thankYou: ThankYou.optional(),
   steps: z.array(Step).min(1).max(40),
   routes: z.array(Route).max(200),
 });
