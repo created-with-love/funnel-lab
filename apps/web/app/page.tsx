@@ -20,6 +20,9 @@ export default function Home() {
           Source code
         </a>
       </div>
+      <p className="muted small" style={{ marginTop: 32 }}>
+        This is a demo product, built independently as a personal portfolio project. It is not affiliated with, endorsed by or based on any employer&apos;s or client&apos;s code, data, designs or products. All content and numbers are fictional sample data, and no real payments are taken.
+      </p>
     </main>
   );
 }

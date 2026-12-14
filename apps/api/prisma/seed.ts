@@ -18,7 +18,15 @@ async function seed() {
       update: { role: 'viewer' },
       create: { userId: user.id, workspaceId: workspace.id, role: 'viewer' },
     });
-    await createDemoContent(prisma, workspace.id);
+    // All or nothing, one seed at a time: each step is skipped once its first row exists, so a half-done run (a dropped
+    // connection) would never be completed, and two API instances starting together would both create the content.
+    await prisma.$transaction(
+      async (tx) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(4242)`;
+        await createDemoContent(tx, workspace.id);
+      },
+      { maxWait: 30_000, timeout: 60_000 },
+    );
     console.log('Seeded demo workspace');
   } finally {
     await prisma.$disconnect();

@@ -73,10 +73,10 @@ test('the next steps are prefetched while the visitor reads the current one', as
   });
   await page.goto(`${WEB_URL}/demo/fitness-quiz`);
   // "Lose weight" leads to the info step, everything else to the focus step: both are fetched before any click.
-  await expect.poll(() => [...new Set(data)].sort()).toEqual(expect.arrayContaining(['/demo/fitness-quiz/v/1/focus', '/demo/fitness-quiz/v/1/weight-info']));
+  await expect.poll(() => [...new Set(data)].sort()).toEqual(expect.arrayContaining(['/demo/fitness-quiz/v/2/focus', '/demo/fitness-quiz/v/2/weight-info']));
 
   // And the click is then served from the prefetched data: no new request for that step.
-  const focusRequests = () => data.filter((p) => p === '/demo/fitness-quiz/v/1/focus').length;
+  const focusRequests = () => data.filter((p) => p === '/demo/fitness-quiz/v/2/focus').length;
   expect(focusRequests()).toBe(1);
   await page.getByRole('button', { name: 'Build muscle' }).click();
   await expect(page.getByRole('heading', { name: 'Which areas do you want to focus on?' })).toBeVisible();

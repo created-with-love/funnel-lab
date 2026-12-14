@@ -141,7 +141,7 @@ export class AuthService {
       });
       await createDemoContent(tx, workspace.id);
       return { user, workspace };
-    });
+    }, { maxWait: 10_000, timeout: 20_000 }); // ~1,600 sample rows: more than the 5 s default on a cold free tier
     // The session ends with the sandbox.
     const sessionToken = newToken();
     await this.prisma.session.create({ data: { tokenHash: hashToken(sessionToken), userId: user.id, expiresAt } });

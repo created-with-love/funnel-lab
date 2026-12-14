@@ -69,7 +69,7 @@ test.describe('public funnel', () => {
     await expect(page.getByText('Receipt to visitor@example.com')).toBeVisible();
     await page.getByRole('button', { name: /Pay with test card/ }).click();
     await expect(page).toHaveURL(/\/demo\/fitness-quiz\/thanks\?checkout=/);
-    await expect(page.getByRole('heading', { name: "You're in!" })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Welcome to your plan!' })).toBeVisible(); // the demo quiz's own thank-you copy (version 2)
     await expect(page.getByText(/Your free trial is active until/)).toBeVisible();
 
     // Events arrive in batches; the admin's numbers move by exactly one visitor and one purchase.

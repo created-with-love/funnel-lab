@@ -80,7 +80,7 @@ test.describe('demo sandbox', () => {
       await visitor.goto(`/${ws}/fitness-quiz`);
       await visitor.getByRole('button', { name: 'Allow' }).click();
       await visitor.getByRole('button', { name: 'Build muscle' }).click();
-      await visitor.waitForURL(/\/v\/1\/(focus|email)$/);
+      await visitor.waitForURL(/\/v\/\d+\/(focus|email)$/); // A: the quiz (live v2); B: the short one (v1)
       if (visitor.url().includes('/fitness-quiz-short/')) {
         // Next visit: the API does not answer (cold start, 429). The browser remembers the group instead of falling back to A.
         await context.route('**/api/public/experiments/**', (route) => route.fulfill({ status: 503, body: '{}' }));
@@ -103,7 +103,7 @@ test.describe('demo sandbox', () => {
     await expect(page.getByRole('main').getByRole('status')).toHaveText('Saved');
     await expect(page.getByText(/Publishing is blocked/)).toHaveCount(0);
     await page.getByRole('button', { name: 'Publish' }).click();
-    await expect(page.getByRole('main').getByRole('status')).toHaveText('Published version 2');
+    await expect(page.getByRole('main').getByRole('status')).toHaveText('Published version 3');
 
     // Removing an answer changes what the split depends on: warned right away, and Publish stays off.
     await page.getByLabel('Remove answer 3').click();

@@ -31,8 +31,13 @@ describe('demo sandboxes', () => {
     const me = (await ctx.http().get('/v1/me').set('Cookie', a.cookie).expect(200)).body;
     expect(me.workspaces).toEqual([expect.objectContaining({ slug: a.ws, role: 'owner', readOnly: false, expiresAt: expect.any(String) })]);
     const funnels = (await ctx.http().get(`/v1/workspaces/${a.ws}/funnels`).set('Cookie', a.cookie).expect(200)).body;
-    expect(funnels.map((f: { slug: string }) => f.slug).sort()).toEqual(['fitness-quiz', 'fitness-quiz-short']);
-    const [test] = (await ctx.http().get(`/v1/workspaces/${a.ws}/experiments`).set('Cookie', a.cookie).expect(200)).body;
+    expect(funnels.map((f: { slug: string }) => f.slug).sort()).toEqual(['fitness-quiz', 'fitness-quiz-short', 'fitness-quiz-yearly']);
+    // The sample ended test: two runs, revenue compared (enough payers in each group), A kept.
+    const tests = (await ctx.http().get(`/v1/workspaces/${a.ws}/experiments`).set('Cookie', a.cookie).expect(200)).body as { id: string; name: string }[];
+    const sample = (await ctx.http().get(`/v1/workspaces/${a.ws}/experiments/${tests.find((t) => t.name.includes('sample data'))!.id}`).set('Cookie', a.cookie).expect(200)).body;
+    expect(sample).toMatchObject({ status: 'ended', winner: null, metric: 'revenue', run: 2, history: [expect.objectContaining({ run: 1 })] });
+    expect(sample.results.variants[1].vsControl).not.toBeNull();
+    const test = tests.find((t) => t.name === 'Short quiz vs full quiz')!;
     expect(test).toMatchObject({ name: 'Short quiz vs full quiz', status: 'running' });
 
     // Owner rights in their own sandbox, nothing in someone else's.
@@ -47,7 +52,7 @@ describe('demo sandboxes', () => {
     const fresh = await sandbox();
     // A visit and a checkout on the old sandbox's funnel: they carry only a funnel id, no foreign key.
     const funnel = await ctx.prisma.funnel.findFirstOrThrow({ where: { workspace: { slug: old.ws } } });
-    await ctx.prisma.dailyFunnelStat.create({ data: { funnelId: funnel.id, day: new Date('2026-12-01'), stepId: 'goal', views: 3 } });
+    await ctx.prisma.dailyFunnelStat.create({ data: { funnelId: funnel.id, day: new Date('2020-01-01'), stepId: 'goal', views: 3 } });
     await ctx.prisma.checkout.create({
       data: { id: crypto.randomUUID(), funnelId: funnel.id, version: 1, planId: 'monthly', email: 'a@b.co', provider: 'fake', providerRef: 'x', url: 'https://x.test' },
     });
@@ -61,9 +66,10 @@ describe('demo sandboxes', () => {
 
     expect(await ctx.prisma.workspace.findUnique({ where: { slug: old.ws } })).toBeNull();
     expect(await ctx.prisma.workspace.findUnique({ where: { slug: fresh.ws } })).not.toBeNull();
-    expect(await ctx.prisma.experiment.count()).toBe(1); // only the fresh sandbox's test
+    expect(await ctx.prisma.experiment.count()).toBe(2); // only the fresh sandbox's tests (running + sample ended)
     expect(await ctx.prisma.checkout.count({ where: { funnelId: funnel.id } })).toBe(0);
     expect(await ctx.prisma.dailyFunnelStat.count({ where: { funnelId: funnel.id } })).toBe(0);
+    expect(await ctx.prisma.subscription.count({ where: { checkout: { funnelId: funnel.id } } })).toBe(0);
     await ctx.http().get('/v1/me').set('Cookie', old.cookie).expect(401); // its user and session are gone
     await ctx.http().get('/v1/me').set('Cookie', fresh.cookie).expect(200);
   });

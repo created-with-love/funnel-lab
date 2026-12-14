@@ -36,7 +36,7 @@ test.describe('payments', () => {
     await page.getByLabel('Email for your receipt').fill(`buyer-${Date.now()}@example.com`);
     await page.getByRole('button', { name: 'Start my plan' }).click();
     await page.getByRole('button', { name: /Pay with test card/ }).click();
-    await expect(page.getByRole('heading', { name: "You're in!" })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Welcome to your plan!' })).toBeVisible(); // the demo quiz's own thank-you copy (version 2)
     await expect(page.getByText(/Your plan is active until/)).toBeVisible(); // weekly: no trial
   });
 
@@ -70,7 +70,7 @@ test.describe('payments', () => {
     await page.goto(`/demo/fitness-quiz/thanks?checkout=${checkoutId}`);
     await expect(page.getByRole('heading', { name: 'Confirming your payment…' })).toBeVisible();
     await page.waitForTimeout(1500);
-    await expect(page.getByRole('heading', { name: "You're in!" })).toHaveCount(0);
+    await expect(page.getByRole('heading', { name: 'Welcome to your plan!' })).toHaveCount(0);
 
     await page.goto('/demo/fitness-quiz/thanks?checkout=00000000-0000-4000-8000-000000000000');
     await expect(page.getByRole('heading', { name: 'We could not find this order' })).toBeVisible();

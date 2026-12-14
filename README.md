@@ -3,6 +3,8 @@
 Build subscription quiz funnels, take payments in a sandbox and run A/B tests with honest statistics.
 A full-stack portfolio project: **Next.js 16 · NestJS 12 · PostgreSQL · Redis · BullMQ · Prisma · zod**.
 
+> **Disclaimer.** This is a demo product, built independently as a personal portfolio project. It is not affiliated with, endorsed by or based on any employer's or client's code, data, designs or products. All content and numbers are fictional sample data, and no real payments are taken.
+
 > **Status: week 4 of 4.** Funnels, payments in a sandbox, A/B tests, end-to-end traces and a load test are done.
 > **Live demo:** https://funnel-lab-nine.vercel.app/demo/fitness-quiz · admin: https://funnel-lab-nine.vercel.app/admin/login
 > → «Try the demo: your own workspace», or straight to https://funnel-lab-nine.vercel.app/admin/demo: either way you get a
