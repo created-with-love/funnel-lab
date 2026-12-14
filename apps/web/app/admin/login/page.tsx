@@ -154,7 +154,8 @@ function LoginForm() {
         {error && <p className="error" role="alert">{error}</p>}
         {ownAccount && (
           <p className="muted small" style={{ margin: 0 }}>
-            New here? The first sign-in creates your account and an empty workspace of your own.
+            New here? The first sign-in creates your account and an empty workspace of your own. By signing in you accept
+            the <a href="/terms">terms</a> and the <a href="/privacy">privacy policy</a>.
           </p>
         )}
         {options && !ownAccount && (
