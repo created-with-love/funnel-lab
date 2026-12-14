@@ -96,22 +96,58 @@ Each part of the stack was added to solve a specific problem. The table shows wh
 
 ```mermaid
 flowchart LR
-  B[Browser] -->|pages, /api/*| W[Next.js app]
-  W -->|rewrite /api → /v1| A[NestJS API]
-  A --> P[(PostgreSQL<br/>source of truth)]
-  A --> R[(Redis<br/>cache · rate limits · BullMQ)]
-  K[Worker<br/>outbox relay + consumers] --> P
+  V["Visitor<br/>public funnel"] --> W
+  M["Marketer<br/>admin"] --> W
+  W["Next.js 16 (Vercel)<br/>ISR funnel pages · admin<br/>rewrite /api → /v1"] --> A
+  subgraph api["NestJS: one build, two entry points"]
+    A["API<br/>guards · rate limits · zod"]
+    K["Worker<br/>outbox relay · BullMQ consumers<br/>webhooks · rollup · revalidation"]
+  end
+  A --> P[("PostgreSQL<br/>source of truth<br/>outbox · webhook inbox")]
+  A --> R[("Redis<br/>cache · rate limits · queues")]
+  K --> P
   K --> R
-  C[packages/contracts<br/>zod schemas] -.-> W
+  K -. revalidateTag .-> W
+  A -- "checkout (Idempotency-Key)" --> PP["PaymentProvider<br/>FakeProvider today, Paddle adapter later"]
+  PP -- "signed webhooks<br/>at least once, any order" --> A
+  A -. OTLP .-> T["Jaeger / Grafana<br/>traces"]
+  K -. OTLP .-> T
+  C["packages/contracts<br/>zod schemas"] -.-> W
   C -.-> A
+  S["packages/stats<br/>z-test · bootstrap · SRM"] -.-> A
+```
+
+Locally and in the free-tier demo the worker runs inside the API process (`EMBEDDED_WORKER=true`); in production
+they are separate processes, so the API scales with traffic and the worker with queue depth.
+
+**One payment, end to end.** Every arrow that can fail is retried, and none can charge twice or lose a state change:
+
+```mermaid
+sequenceDiagram
+  participant B as Browser
+  participant A as API
+  participant P as Postgres
+  participant Q as Worker
+  participant F as Payment provider
+  B->>A: POST /checkout + Idempotency-Key
+  A->>P: claim the key (repeat → same answer)
+  A->>F: create checkout (plan and price from the published version)
+  A-->>B: hosted checkout URL
+  F->>A: signed webhook (maybe twice, maybe out of order)
+  A->>P: verify signature, insert into inbox + outbox in one transaction
+  A-->>F: 200 fast
+  Q->>P: take the row (FOR UPDATE SKIP LOCKED)
+  Q->>P: apply state machine: trialing → active ⇄ past_due → canceled, newer state wins
+  Note over B,Q: the visitor gets access only after the provider confirms
 ```
 
 ```
-apps/web            Next.js: admin today, public funnels next
+apps/web            Next.js: public funnels (ISR) and the admin
 apps/api            NestJS: API and worker (two entry points), Prisma schema and migrations
 packages/contracts  zod schemas shared by both: funnel config, DTOs, graph validation
-e2e/                Playwright end-to-end tests against the full stack
-docs/               architecture, spec and architecture decision records
+packages/stats      A/B statistics: z-test, bootstrap, sample ratio mismatch, sample size
+e2e/                Playwright end-to-end, Lighthouse budgets and k6 load tests
+docs/               architecture (with diagrams), spec, deploy guide and architecture decision records
 ```
 
 ## Key decisions
@@ -189,4 +225,25 @@ pnpm build
 | ✅ 1½ | Redis cache, BullMQ + transactional outbox, worker process, rate limits in Redis, security headers |
 | ✅ 2 | Public funnel renderer (ISR + prefetch of the next steps), version pinning, event ingestion, consent, CSP, Lighthouse budgets, step stats |
 | ✅ 3 | Payments (FakeProvider, Paddle adapter when a sandbox is available), idempotent checkout, webhook inbox with retries, subscription state machine, runbook |
-| ◐ 4 | ✅ A/B tests, rollup, dashboard with z-test and SRM check, OpenTelemetry, k6, live demo on Vercel + Render + Neon |
+| ✅ 4 | A/B tests, rollup, dashboard with z-test and SRM check, OpenTelemetry, k6, live demo on Vercel + Render + Neon |
+
+## What I would do next
+
+The plan is done; these are the next steps, in the order I would take them, and why.
+
+1. **A real payment provider.** Write the Paddle adapter behind `PaymentProvider` once a sandbox is available, run the
+   same chaos e2e suite against it, and add its domains to the CSP. The interface and the inbox were built for this,
+   so it should be one adapter and no changes to the state machine.
+2. **Real email.** An `EmailSender` adapter for Resend or SES, so magic links work on the demo without the sandbox
+   shortcut, plus bounce handling.
+3. **Production observability.** Export traces to Grafana Cloud (environment variables only), add RED metrics
+   (rate, errors, duration) per route and queue, and alert on outbox lag, dead jobs and dead webhooks rather than on CPU.
+4. **Funnel product features.** A visual graph editor next to the JSON and the form, and localisation of a funnel.
+   The shared contracts and immutable versions make both additive changes.
+5. **Statistics people can trust earlier.** Sequential testing (or CUPED) so a test can be stopped safely before the
+   planned sample size, and guardrail metrics such as refunds.
+6. **At 100× traffic.** Partition the events table by day, read reports from a replica, move event ingestion into its own
+   small service, put analytics in ClickHouse, and move to Redis Cluster. The load test already shows where the limit is:
+   writes wait for database connections, so a connection pooler (PgBouncer) comes first.
+7. **Paid infrastructure.** A separate worker process instead of the embedded one, so a sleeping free-tier API stops
+   delaying jobs, and zero-downtime migrations (expand → migrate → contract) in the deploy pipeline.
