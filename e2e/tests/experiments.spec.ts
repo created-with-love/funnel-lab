@@ -57,7 +57,7 @@ test.describe('A/B tests', () => {
     await expect(page.getByText(`${participants} participants`)).toBeVisible();
     const rows = page.getByRole('table').locator('tbody tr');
     await expect(rows).toHaveCount(2);
-    await expect(page.getByText(/Sample size: waiting|Do not call it yet/)).toBeVisible();
+    await expect(page.getByText(/Waiting for data|Keep running/)).toBeVisible();
 
     // The list shows it running, and pauses / resumes it in place.
     await page.getByRole('link', { name: '← A/B tests' }).click();

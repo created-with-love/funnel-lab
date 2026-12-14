@@ -65,14 +65,14 @@ export class FunnelsService {
    * A copy of the funnel's current draft under a free address ("quiz-copy", "quiz-copy-2", …), never published: the
    * usual start of an A/B variant. The source's first step comes along, so the copy can join a test with it.
    */
-  async duplicate(workspaceId: string, id: string): Promise<FunnelDetail> {
+  async duplicate(workspaceId: string, id: string, as: 'copy' | 'variant' = 'copy'): Promise<FunnelDetail> {
     const source = await this.find(workspaceId, id);
     // The live version when there is one: a saved but unpublished first step would keep the copy out of a test with it.
     const draft = source.publishedVersion === null
       ? FunnelDraft.parse(source.draft)
       : FunnelDraft.parse((await this.publicFunnels.versionConfig(id, source.publishedVersion)).value ?? source.draft);
-    const name = `${source.name.slice(0, 73)} (copy)`;
-    const base = `${source.slug.slice(0, 36).replace(/-+$/, '')}-copy`; // room for "-copy-999" within 48
+    const name = `${source.name.slice(0, 68)} (${as === 'copy' ? 'copy' : 'variant B'})`;
+    const base = `${source.slug.slice(0, 33).replace(/-+$/, '')}-${as === 'copy' ? 'copy' : 'variant-b'}`; // room for "-variant-b-99" within 48
     for (let attempt = 0; ; attempt++) {
       const taken = new Set((await this.prisma.funnel.findMany({ where: { workspaceId, slug: { startsWith: base } }, select: { slug: true } })).map((f) => f.slug));
       let slug = base;

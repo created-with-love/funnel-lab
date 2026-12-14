@@ -456,6 +456,12 @@ function EndChoice({ exp, busy, onEnd, onCancel }: { exp: Experiment; busy: bool
           </label>
         ))}
       </fieldset>
+      {winner !== 'A' && exp.participants < 100 && (
+        <p className="notice" role="alert" style={{ margin: 0 }}>
+          ⚠ Only {exp.participants} participant{exp.participants === 1 ? '' : 's'} so far: shipping {winner} rests on almost no data. Keeping the entry
+          funnel is the safe choice until the test has run.
+        </p>
+      )}
       <div className="row">
         <button className="btn btn-primary" disabled={busy} onClick={() => onEnd(winner)}>{busy ? 'Ending…' : 'End test'}</button>
         <button className="btn" onClick={onCancel}>Cancel</button>

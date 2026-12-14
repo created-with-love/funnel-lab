@@ -37,6 +37,15 @@ describe('demo sandboxes', () => {
     const sample = (await ctx.http().get(`/v1/workspaces/${a.ws}/experiments/${tests.find((t) => t.name.includes('sample data'))!.id}`).set('Cookie', a.cookie).expect(200)).body;
     expect(sample).toMatchObject({ status: 'ended', winner: null, metric: 'revenue', run: 2, history: [expect.objectContaining({ run: 1 })] });
     expect(sample.results.variants[1].vsControl).not.toBeNull();
+    // History in order, and the drop-off report has visits and checkouts in the default 7 days.
+    const full = (await ctx.http().get(`/v1/workspaces/${a.ws}/funnels`).set('Cookie', a.cookie).expect(200)).body.find((f: { slug: string }) => f.slug === 'fitness-quiz');
+    const versions = (await ctx.http().get(`/v1/workspaces/${a.ws}/funnels/${full.id}/versions`).set('Cookie', a.cookie).expect(200)).body;
+    expect(Date.parse(versions[0].publishedAt)).toBeGreaterThan(Date.parse(versions[1].publishedAt));
+    const day = (n: number) => new Date(Date.now() - n * 24 * 3600_000).toISOString().slice(0, 10);
+    const report = (await ctx.http().get(`/v1/workspaces/${a.ws}/funnels/${full.id}/report?from=${day(7)}&to=${day(1)}`).set('Cookie', a.cookie).expect(200)).body;
+    expect(report.steps[0].visitors).toBeGreaterThan(0);
+    expect(report.checkoutStarts).toBeGreaterThan(report.purchases);
+    expect(report.purchases).toBeGreaterThan(0);
     const test = tests.find((t) => t.name === 'Short quiz vs full quiz')!;
     expect(test).toMatchObject({ name: 'Short quiz vs full quiz', status: 'running' });
 

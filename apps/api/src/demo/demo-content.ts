@@ -61,6 +61,8 @@ export async function createDemoContent(db: Db, workspaceId: string) {
 }
 
 const DAY_MS = 24 * 3600_000;
+/** The address of every sample buyer: tells sample checkouts apart from real ones. */
+const SAMPLE_EMAIL = `sample${SANDBOX_EMAIL_DOMAIN}`;
 
 /** Same numbers in every sandbox (mulberry32). */
 function rng(seed: number) {
@@ -81,7 +83,14 @@ const yearlyFirst: FunnelDraft = {
 
 /** Version 2 of the quiz: custom thank-you copy, so the version history and the thank-you editor have something to show. */
 async function secondVersion(db: Db, funnelId: string) {
-  if (await db.funnelVersion.findUnique({ where: { funnelId_version: { funnelId, version: 2 } } })) return;
+  const v2 = await db.funnelVersion.findUnique({ where: { funnelId_version: { funnelId, version: 2 } } });
+  // History in order: v1 well before v2. Also repairs a demo seeded before this rule (v1 dated after v2).
+  const v1 = await db.funnelVersion.findUniqueOrThrow({ where: { funnelId_version: { funnelId, version: 1 } } });
+  const v2At = v2?.publishedAt.getTime() ?? Date.now() - 20 * DAY_MS;
+  if (v1.publishedAt.getTime() >= v2At - DAY_MS) {
+    await db.funnelVersion.update({ where: { funnelId_version: { funnelId, version: 1 } }, data: { publishedAt: new Date(v2At - 30 * DAY_MS) } });
+  }
+  if (v2) return;
   const config: FunnelDraft = {
     ...fitnessQuizTemplate,
     thankYou: {
@@ -93,7 +102,7 @@ async function secondVersion(db: Db, funnelId: string) {
     },
   };
   const funnel = await db.funnel.findUniqueOrThrow({ where: { id: funnelId } });
-  await db.funnelVersion.create({ data: { funnelId, version: 2, config, publishedAt: new Date(Date.now() - 20 * DAY_MS) } });
+  await db.funnelVersion.create({ data: { funnelId, version: 2, config, publishedAt: new Date(v2At) } });
   await db.funnel.update({ where: { id: funnelId }, data: { draft: config, publishedVersion: 2, publishedRevision: funnel.revision } });
 }
 
@@ -134,7 +143,7 @@ async function sampleEndedTest(db: Db, entryId: string, variantId: string) {
     data: { experimentId: experiment.id, run: 1, variants: variants([70, 30]), traffic: 100, conditions: [], startedAt: new Date(runs[0]!.start), endedAt: new Date(runs[0]!.end) },
   });
   // One shared customer for every sample subscription: sandboxes come and go, customers are not per workspace.
-  await db.customer.createMany({ data: [{ provider: 'demo', providerRef: 'sample-customer', email: `sample${SANDBOX_EMAIL_DOMAIN}` }], skipDuplicates: true });
+  await db.customer.createMany({ data: [{ provider: 'demo', providerRef: 'sample-customer', email: SAMPLE_EMAIL }], skipDuplicates: true });
   const customer = await db.customer.findUniqueOrThrow({ where: { provider_providerRef: { provider: 'demo', providerRef: 'sample-customer' } } });
 
   const random = rng(42);
@@ -155,7 +164,7 @@ async function sampleEndedTest(db: Db, entryId: string, variantId: string) {
         const createdAt = new Date(assignedAt.getTime() + (5 + random() * 30) * 60_000);
         const checkoutId = randomUUID();
         checkouts.push({
-          id: checkoutId, funnelId: key === 'A' ? entryId : variantId, version: 1, planId, email: `sample${SANDBOX_EMAIL_DOMAIN}`, visitorId,
+          id: checkoutId, funnelId: key === 'A' ? entryId : variantId, version: 1, planId, email: SAMPLE_EMAIL, visitorId,
           provider: 'demo', providerRef: randomUUID(), url: 'https://example.invalid/checkout', status: 'completed', createdAt, completedAt: createdAt,
         });
         const trial = planId !== 'weekly';
@@ -175,15 +184,26 @@ async function sampleEndedTest(db: Db, entryId: string, variantId: string) {
 }
 
 /**
- * Sample visits per step in the rollup for the last 30 days (yesterday back), so the drop-off report has a shape to
- * show. Days already counted (real visits) are kept; missing days are topped up on every seed, so the shared demo
- * does not age out of the default ranges.
+ * Sample visits per step in the rollup for the last 50 days (yesterday back; the sample test ran 46–12 days ago),
+ * and about that many checkouts opened and confirmed on those days, so the drop-off report has a shape to show in
+ * any preset. Days already counted (real visits) are kept; missing days are topped up on every seed, so the shared
+ * demo does not age out of the default ranges.
  */
 async function sampleTraffic(db: Db, funnelId: string) {
   const random = rng(7);
   const today = new Date(new Date().toISOString().slice(0, 10)).getTime();
   const rows: Prisma.DailyFunnelStatCreateManyInput[] = [];
-  for (let d = 1; d <= 30; d++) {
+  const checkoutDays = new Set(
+    (
+      await db.checkout.findMany({
+        // Sample rows only (their own address): a real checkout that day must not stop the top-up.
+        where: { funnelId, provider: 'demo', email: SAMPLE_EMAIL, visitorId: null, createdAt: { gte: new Date(today - 50 * DAY_MS) } },
+        select: { createdAt: true },
+      })
+    ).map((c) => c.createdAt.toISOString().slice(0, 10)),
+  );
+  const checkouts: Prisma.CheckoutCreateManyInput[] = [];
+  for (let d = 1; d <= 50; d++) {
     const day = new Date(today - d * DAY_MS);
     const weekend = [0, 6].includes(day.getUTCDay()) ? 0.75 : 1;
     const goal = Math.round((80 + random() * 40) * weekend);
@@ -192,6 +212,19 @@ async function sampleTraffic(db: Db, funnelId: string) {
     const email = Math.round(time * (0.66 + random() * 0.08));
     const steps = { '*': Math.round(goal * 1.03), goal, 'weight-info': Math.round(goal * 0.38), focus, time, email, paywall: Math.round(email * 0.86) };
     for (const [stepId, views] of Object.entries(steps)) rows.push({ funnelId, day, stepId, views });
+    // Checkouts opened by about a fifth of the paywall's visitors, two thirds of them paid (no visitor: not in a test).
+    if (checkoutDays.has(day.toISOString().slice(0, 10))) continue;
+    const opened = Math.round(steps.paywall * (0.17 + random() * 0.06));
+    for (let i = 0; i < opened; i++) {
+      const createdAt = new Date(day.getTime() + (8 + random() * 14) * 3600_000);
+      checkouts.push({
+        id: randomUUID(), funnelId, version: 1, planId: ['weekly', 'monthly', 'yearly'][Math.floor(random() * 3)]!, email: SAMPLE_EMAIL,
+        provider: 'demo', providerRef: randomUUID(), url: 'https://example.invalid/checkout',
+        ...(random() < 0.66 ? { status: 'completed' as const, completedAt: createdAt } : { status: 'open' as const }),
+        createdAt,
+      });
+    }
   }
   await db.dailyFunnelStat.createMany({ data: rows, skipDuplicates: true });
+  await db.checkout.createMany({ data: checkouts });
 }

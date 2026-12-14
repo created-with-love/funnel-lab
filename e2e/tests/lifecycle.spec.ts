@@ -9,7 +9,7 @@ test.describe('test lifecycle', () => {
 
     // "Create A/B variant": a copy opens for editing, with a draft test "Base quiz vs variant".
     await page.getByRole('button', { name: 'Create A/B variant' }).click();
-    await expect(page.getByText('/base-quiz-copy')).toBeVisible();
+    await expect(page.getByText('/base-quiz-variant-b')).toBeVisible();
     await expect(page.getByRole('link', { name: 'Base quiz vs variant' })).toBeVisible();
     await publish(page, 1);
 
@@ -24,7 +24,7 @@ test.describe('test lifecycle', () => {
 
     // End it and ship the variant: every visitor now continues in the copy after the first step.
     await page.getByRole('button', { name: '■ End test…' }).click();
-    await page.getByRole('radio', { name: /Ship Base quiz \(copy\)/ }).check();
+    await page.getByRole('radio', { name: /Ship Base quiz \(variant B\)/ }).check();
     await page.getByRole('button', { name: 'End test', exact: true }).click();
     await expect(page.getByText('Ended · ships B')).toBeVisible();
     for (let i = 0; i < 3; i++) {
@@ -33,7 +33,7 @@ test.describe('test lifecycle', () => {
       await visitor.goto(`/${ws}/base-quiz`);
       await visitor.getByRole('button', { name: 'Allow' }).click();
       await visitor.getByRole('button', { name: 'Build muscle' }).click();
-      await visitor.waitForURL(new RegExp(`/${ws}/base-quiz-copy/v/1/`));
+      await visitor.waitForURL(new RegExp(`/${ws}/base-quiz-variant-b/v/1/`));
       await context.close();
     }
     await page.getByRole('button', { name: 'Stop shipping' }).click();

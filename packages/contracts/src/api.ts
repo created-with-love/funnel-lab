@@ -83,6 +83,10 @@ export const FunnelDetail = FunnelSummary.extend({
 export type FunnelDetail = z.infer<typeof FunnelDetail>;
 
 /** Publish what the author reviewed: a draft saved since then (e.g. in another tab) gets 409, not a silent go-live. */
+/** A copy of a funnel: "Quiz (copy)" at /quiz-copy, or a test challenger "Quiz (variant B)" at /quiz-variant-b. */
+export const DuplicateFunnelRequest = z.object({ as: z.enum(['copy', 'variant']).default('copy') });
+export type DuplicateFunnelRequest = z.infer<typeof DuplicateFunnelRequest>;
+
 export const PublishRequest = z.object({ revision: z.number().int().min(0).max(MAX_INT4) });
 export type PublishRequest = z.infer<typeof PublishRequest>;
 

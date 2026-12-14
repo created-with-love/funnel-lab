@@ -88,7 +88,7 @@ test.describe('funnel lifecycle', () => {
     await expect(page.locator('.error[role="alert"]')).toHaveText('Enter a name for the funnel');
 
     await createFunnel(page, '  Привіт світ  ');
-    await expect(page.getByText(/\/funnel-[a-z0-9]+ · revision/)).toBeVisible();
+    await expect(page.getByText(/\/funnel-[a-z0-9]+ · (no edits saved yet|\d+ saved edits?)/)).toBeVisible();
     await expect(page.getByLabel('Name')).toHaveValue('Привіт світ'); // stored trimmed
 
     // An empty name cannot be saved: the editor says why instead of a round trip to a 422.
@@ -137,10 +137,10 @@ test.describe('funnel lifecycle', () => {
   test('different names that map to the same URL both get created', async ({ page }) => {
     const ws = await signIn(page);
     await createFunnel(page, 'Yoga!');
-    await expect(page.getByText(/^\/yoga · revision/)).toBeVisible();
+    await expect(page.getByText(/^\/yoga · (no edits saved yet|\d+ saved edits?)/)).toBeVisible();
     await page.goto(`/admin/${ws}`);
     await expect(page.getByText('Yoga!')).toBeVisible(); // the list is loaded, so the slug clash is detected
     await createFunnel(page, 'Yoga?');
-    await expect(page.getByText(/^\/yoga-[a-z0-9]{6} · revision/)).toBeVisible();
+    await expect(page.getByText(/^\/yoga-[a-z0-9]{6} · (no edits saved yet|\d+ saved edits?)/)).toBeVisible();
   });
 });

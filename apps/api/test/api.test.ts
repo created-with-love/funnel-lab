@@ -293,6 +293,9 @@ describe('funnel templates and copies', () => {
     expect(copy).toMatchObject({ name: 'Quiz (copy)', slug: 'quiz-copy', publishedVersion: null, draft: { theme: { primary: '#ff0066' } } });
     const again = (await post(`/v1/workspaces/${ws}/funnels/${funnel.id}/duplicate`, cookie).expect(201)).body;
     expect(again.slug).toBe('quiz-copy-2');
+    const variant = (await post(`/v1/workspaces/${ws}/funnels/${funnel.id}/duplicate`, cookie).send({ as: 'variant' }).expect(201)).body;
+    expect(variant).toMatchObject({ name: 'Quiz (variant B)', slug: 'quiz-variant-b' });
+    await post(`/v1/workspaces/${ws}/funnels/${funnel.id}/duplicate`, cookie).send({ as: 'other' }).expect(400);
   });
 });
 

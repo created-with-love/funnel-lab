@@ -18,7 +18,7 @@ export function CopyActions({ ws, funnel, dirty }: { ws: string; funnel: FunnelD
   const [error, setError] = useState<string | null>(null);
   const copy = useMutation({
     mutationFn: async (variant: boolean) => {
-      const created = await api<FunnelDetail>(`/workspaces/${ws}/funnels/${funnel.id}/duplicate`, { method: 'POST' });
+      const created = await api<FunnelDetail>(`/workspaces/${ws}/funnels/${funnel.id}/duplicate`, { method: 'POST', body: { as: variant ? 'variant' : 'copy' } });
       let failedTest: string | null = null;
       if (variant) {
         // The copy exists already: a failed test still opens it, and the message says what is missing.

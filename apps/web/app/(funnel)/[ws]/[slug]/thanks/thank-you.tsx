@@ -6,7 +6,7 @@ import { type CSSProperties, useEffect, useState } from 'react';
 import styles from './thanks.module.css';
 
 /** `copy`: the funnel's thank-you text (or the default), shown once the payment is confirmed. */
-export type ThanksFunnel = { theme: { primary: string; radius: number; onPrimary: string } | null; plans: Record<string, string>; copy: ThankYouCopy };
+export type ThanksFunnel = { theme: { primary: string; radius: number; onPrimary: string } | null; plans: Record<string, string>; prices?: Record<string, string>; copy: ThankYouCopy };
 
 const POLL_MS = 1000;
 /** After this, say so, but keep checking (every 5 s): the webhook may still arrive, e.g. after a worker restart. */
@@ -49,6 +49,7 @@ export function ThankYou({ funnel }: { funnel: ThanksFunnel }) {
     funnel.theme ? { '--primary': funnel.theme.primary, '--radius': `${funnel.theme.radius}px`, '--on-primary': funnel.theme.onPrimary } : {}
   ) as CSSProperties;
   const planTitle = state ? funnel.plans[state.planId] : undefined;
+  const price = state ? funnel.prices?.[state.planId] : undefined; // "$79.99", what the next charge will be
 
   let view: 'confirming' | 'success' | 'problem' = 'confirming';
   let title = 'Confirming your payment…';
@@ -116,7 +117,10 @@ export function ThankYou({ funnel }: { funnel: ThanksFunnel }) {
             </div>
             <div>
               <dt>{sub.status === 'trialing' ? 'First payment' : 'Renews'}</dt>
-              <dd>{until}</dd>
+              <dd>
+                {until}
+                {price && ` · ${price}`}
+              </dd>
             </div>
           </dl>
 

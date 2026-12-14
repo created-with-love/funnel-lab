@@ -1,5 +1,5 @@
-import { Body, Controller, DefaultValuePipe, Get, HttpCode, Param, ParseIntPipe, ParseUUIDPipe, Patch, Post, Query, UseGuards } from '@nestjs/common';
-import { CreateFunnelRequest, PublishRequest, UpdateFunnelRequest } from '@funnel-lab/contracts';
+import { BadRequestException, Body, Controller, DefaultValuePipe, Get, HttpCode, Param, ParseIntPipe, ParseUUIDPipe, Patch, Post, Query, UseGuards } from '@nestjs/common';
+import { CreateFunnelRequest, DuplicateFunnelRequest, PublishRequest, UpdateFunnelRequest } from '@funnel-lab/contracts';
 import { CurrentWorkspace, type WorkspaceContext } from '../common/http';
 import { ZodPipe } from '../common/zod.pipe';
 import { WorkspaceGuard } from '../workspaces/workspace.guard';
@@ -69,8 +69,10 @@ export class FunnelsController {
 
   @Post(':id/duplicate')
   @HttpCode(201)
-  duplicate(@CurrentWorkspace() ws: WorkspaceContext, @Param('id', ParseUUIDPipe) id: string) {
-    return this.funnels.duplicate(ws.id, id);
+  duplicate(@CurrentWorkspace() ws: WorkspaceContext, @Param('id', ParseUUIDPipe) id: string, @Body() body: unknown) {
+    const parsed = DuplicateFunnelRequest.safeParse(body ?? {}); // no body: a plain copy
+    if (!parsed.success) throw new BadRequestException(parsed.error.issues[0]?.message ?? 'Invalid request');
+    return this.funnels.duplicate(ws.id, id, parsed.data.as);
   }
 
   @Post(':id/publish')

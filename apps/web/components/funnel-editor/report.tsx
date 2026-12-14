@@ -26,13 +26,13 @@ export function ReportCard({ ws, id }: { ws: string; id: string }) {
   const rows = data
     ? [
         ...data.steps.map((s) => ({ key: s.stepId, label: s.title, kind: s.type, value: s.visitors, share: true, from: s.previous })),
-        { key: '__checkout', label: 'Checkout started', kind: 'checkout', value: data.checkoutStarts, share: false, from: paywall },
+        { key: '__checkout', label: 'Checkouts opened (attempts)', kind: 'checkout', value: data.checkoutStarts, share: false, from: paywall },
         { key: '__paid', label: 'Subscribed (confirmed)', kind: 'payment', value: data.purchases, share: false, from: '__checkout' },
       ]
     : [];
   const valueOf = (key: string | null) => rows.find((r) => r.key === key)?.value ?? null;
   const loss = (value: number, previous: number | null) =>
-    previous === null || previous === 0 || value > previous ? '—' : `−${Math.round((1 - value / previous) * 100)}%`;
+    previous === null || previous === 0 || value > previous ? '—' : value === previous ? '0%' : `−${Math.max(1, Math.round((1 - value / previous) * 100))}%`;
   const max90 = (from: string) => {
     const end = iso(new Date(new Date(from).getTime() + 89 * DAY_MS));
     return end < today ? end : today;
@@ -54,7 +54,8 @@ export function ReportCard({ ws, id }: { ws: string; id: string }) {
         </div>
       </div>
       {error && <p className="error small" style={{ margin: 0 }}>{error.message}</p>}
-      {empty && <p className="muted small" style={{ margin: 0 }}>No visits yet. Open the live funnel to see the numbers move.</p>}
+      {range.from > today && <p className="muted small" style={{ margin: 0 }}>These dates are in the future: nothing to count yet.</p>}
+      {empty && range.from <= today && <p className="muted small" style={{ margin: 0 }}>No visits yet. Open the live funnel to see the numbers move.</p>}
       {data && !empty && (
         <table className={`table ${styles.report}`}>
           <thead>
@@ -84,7 +85,7 @@ export function ReportCard({ ws, id }: { ws: string; id: string }) {
       )}
       <p className="muted small" style={{ margin: 0 }}>
         UTC days, updated every minute. Steps count visitors per day (someone back on another day counts again); a branching funnel
-        skips steps, so a branch or a merge shows no loss. Only visitors who allowed analytics are counted; checkouts count everyone.
+        skips steps, so a branch or a merge shows no loss. Checkouts count every attempt, so they can exceed the paywall's visitors. Only visitors who allowed analytics are counted; checkouts count everyone.
       </p>
     </div>
   );

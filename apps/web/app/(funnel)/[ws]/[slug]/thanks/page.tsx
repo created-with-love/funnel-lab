@@ -26,6 +26,10 @@ async function Themed({ ws, slug }: { ws: string; slug: string }) {
   const funnel: ThanksFunnel = {
     theme: { ...live.config.theme, onPrimary: textOn(live.config.theme.primary) },
     plans: paywall?.type === 'paywall' ? Object.fromEntries(paywall.plans.map((p) => [p.id, p.title])) : {},
+    prices:
+      paywall?.type === 'paywall'
+        ? Object.fromEntries(paywall.plans.map((p) => [p.id, new Intl.NumberFormat('en-US', { style: 'currency', currency: p.currency }).format(p.priceCents / 100)]))
+        : {},
     copy: live.config.thankYou ?? DEFAULT_THANK_YOU,
   };
   return <ThankYou funnel={funnel} />;

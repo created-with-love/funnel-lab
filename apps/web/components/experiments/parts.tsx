@@ -164,13 +164,7 @@ export function Results({ exp, archived = false }: { exp: Experiment; archived?:
           : ''}
         . Paid: plans without a trial, or a trial that turned into a paying subscription.
       </p>
-      <p className="muted small" style={{ margin: 0 }}>
-        {neededPerVariant === null
-          ? `Sample size: waiting for the first ${revenue ? 'revenue' : exp.metric === 'paid' ? 'payments' : 'purchases'} in A to know the baseline.`
-          : enough
-            ? `Planned sample reached (${neededPerVariant} per group): the p-value can be read now.`
-            : `Do not call it yet: ${minVisitors} of ~${neededPerVariant} visitors per group needed to detect a ${Math.round(exp.mde * 100)}% lift (estimated from A so far).`}
-      </p>
+      <Verdict exp={exp} none={none} mixed={revenue && mixed} enough={enough} minVisitors={minVisitors} />
     </div>
   );
 }
@@ -186,5 +180,46 @@ export function StartPauseButton({ test, busy, onAction }: { test: Pick<Experime
     <button className="btn btn-primary" disabled={busy} onClick={() => onAction('start')} aria-label={`${test.status === 'draft' ? 'Start' : 'Resume'} ${test.name}`}>
       ▶ {test.status === 'draft' ? 'Start' : 'Resume'}
     </button>
+  );
+}
+
+/**
+ * One verdict that reconciles the p-value with the planned sample, so the page never says "p = 0.003" and "do not
+ * call it" side by side without explaining why: an early, strong-looking result is exactly what peeking produces.
+ */
+function Verdict({ exp, none, mixed, enough, minVisitors }: { exp: Experiment; none: boolean; mixed: boolean; enough: boolean; minVisitors: number }) {
+  const { variants, neededPerVariant } = exp.results;
+  const compared = variants.filter((v) => v.vsControl);
+  // Several challengers: each is a comparison with A, so the bar is split between them (Bonferroni).
+  const alpha = 0.05 / Math.max(1, compared.length);
+  const winners = compared.filter((v) => v.vsControl!.pValue < alpha);
+  const best = compared.reduce<(typeof compared)[number] | null>((b, v) => (!b || v.vsControl!.pValue < b.vsControl!.pValue ? v : b), null);
+  const significant = winners.length > 0;
+  const direction = (v: (typeof compared)[number]) => (v.vsControl!.diff > 0 ? 'better' : v.vsControl!.diff < 0 ? 'worse' : 'no different');
+  const each = winners.map((v) => `${v.key} is ${direction(v)} than A (p = ${v.vsControl!.pValue.toFixed(3)})`).join('; ');
+  const lift = `${Math.round(exp.mde * 100)}% lift`;
+  let tone: 'wait' | 'call' | 'none' = 'wait';
+  let text: string;
+  if (mixed) {
+    text = 'Revenue cannot be compared: the plans bought use several currencies. Choose another metric in a new test.';
+  } else if (none || neededPerVariant === null) {
+    text = `Waiting for data: the first ${exp.metric === 'revenue' ? 'payments' : exp.metric === 'paid' ? 'payments' : 'purchases'} in A set the baseline for the sample size.`;
+  } else if (!best) {
+    text = exp.metric === 'revenue' ? 'Waiting for data: revenue is compared once each group has 5 payments.' : 'Waiting for data.';
+  } else if (!enough && significant) {
+    text = `Underpowered: ${each}, but only ${minVisitors} of ~${neededPerVariant} visitors per group are in. Early results this strong are often noise: keep it running.`;
+  } else if (!enough) {
+    text = `Keep running: ${minVisitors} of ~${neededPerVariant} visitors per group needed to detect a ${lift} (estimated from A so far).`;
+  } else if (significant) {
+    tone = 'call';
+    text = `Significant at the planned sample: ${each}.`;
+  } else {
+    tone = 'none';
+    text = `No significant difference at the planned sample (${neededPerVariant} per group): any real effect is likely smaller than a ${lift}.`;
+  }
+  return (
+    <p className={tone === 'call' ? 'notice' : 'muted small'} style={{ margin: 0 }} data-verdict={tone}>
+      <b>Verdict.</b> {text}
+    </p>
   );
 }

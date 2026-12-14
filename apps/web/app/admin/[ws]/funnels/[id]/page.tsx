@@ -185,7 +185,9 @@ function Editor({ ws, funnel, canEdit, onReload }: { ws: string; funnel: FunnelD
       <div className="row" style={{ justifyContent: 'space-between' }}>
         <div className="row">
           <Link href={`/admin/${ws}`} className="small">← Funnels</Link>
-          <span className="muted small">/{funnel.slug} · revision {funnel.revision}</span>
+          <span className="muted small" title="Draft revision: goes up with every saved change (two tabs cannot overwrite each other)">
+            /{funnel.slug} · {funnel.revision === 0 ? 'no edits saved yet' : `${funnel.revision} saved edit${funnel.revision === 1 ? '' : 's'}`}
+          </span>
           {funnel.publishedVersion ? <span className="badge badge-ok">v{funnel.publishedVersion} live</span> : <span className="badge">never published</span>}
           {funnel.publishedVersion && (
             <a className="small" href={`/${ws}/${funnel.slug}`} target="_blank" rel="noopener">Open live funnel ↗</a>
