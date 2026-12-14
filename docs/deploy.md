@@ -22,7 +22,7 @@ flowchart LR
 | Фоновий воркер на Render лише платний | Воркер працює в процесі API (`EMBEDDED_WORKER=true`) | Задачі чекають в outbox у Postgres, поки сервіс спить, і виконуються після пробудження |
 | Render Key Value free — 25 МБ, без збереження на диск | Після рестарту кеш, черги й розклади порожні | Outbox та inbox у Postgres гарантують, що задачі не губляться; розклади (rollup, sweeper, cleanup) воркер перереєстровує кожні 10 хв |
 | Neon free — 100 CU-годин на місяць (≈ 400 год при 0.25 CU), сон після 5 хв | Поки API не спить, relay опитує outbox і база теж не спить; перший запит після сну бази — +~0.5 с | Коли API спить, база теж спить. **Не ставити uptime-пінгер** на Render: він тримав би базу ввімкненою й вичерпав би ліміт |
-| Немає поштового провайдера | Вхід за email вимкнено (`EMAIL_SIGN_IN=false`), форма каже про це чесно | Рецензенти заходять кнопкою «read-only demo» |
+| Немає поштового провайдера | Вхід за email вимкнено (`EMAIL_SIGN_IN=false`), форми email на сторінці входу немає | Свій акаунт — через Google; рецензенти заходять у пісочницю демо |
 
 ## Кроки
 
@@ -72,6 +72,27 @@ flowchart LR
    curl -s -o /dev/null -w '%{http_code}\n' -X POST -H 'X-Forwarded-For: 6.6.6.6' https://<render>/v1/auth/demo   # 403
    ```
 
+### 5. Вхід через Google і захист від ботів (Cloudflare Turnstile)
+
+Без цих ключів сторінка входу показує лише пісочницю демо. Обидві пари задаються разом (одна без іншої — API не стартує).
+
+**Google** ([console.cloud.google.com](https://console.cloud.google.com)):
+1. Новий проєкт → **APIs & Services → OAuth consent screen**: тип *External*, назва застосунку, email підтримки.
+   Scopes — лише `openid` і `email` (не чутливі, перевірка Google не потрібна). Потім **Publish app** (*In production*):
+   у режимі *Testing* увійти можуть лише додані тестові користувачі.
+2. **Credentials → Create credentials → OAuth client ID**, тип *Web application*:
+   - Authorized JavaScript origins: `https://<vercel>`;
+   - Authorized redirect URIs: `https://<vercel>/api/auth/google/callback` (саме адреса Vercel, не Render).
+3. На Render: `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`.
+
+**Cloudflare Turnstile** ([dash.cloudflare.com](https://dash.cloudflare.com) → Turnstile, акаунт безкоштовний, домен
+у Cloudflare не потрібен):
+1. **Add widget**: hostname — домен Vercel (`<project>.vercel.app`), режим *Managed*. API приймає токен лише з
+   hostname з `APP_URL`, тож вхід працює саме на цій адресі (не на інших аліасах Vercel).
+2. На Render: `TURNSTILE_SITE_KEY` (публічний, API віддає його сторінці) і `TURNSTILE_SECRET_KEY`.
+
+Перевірка: `/admin/login` показує «Continue with Google»; вхід створює акаунт і воркспейс `<ім'я>'s workspace`.
+
 ## Хто може звертатися до API
 
 Адреса сервісу на Render публічна, а rate limit рахує запити за IP з `X-Forwarded-For`. Якби API приймав прямі
@@ -85,11 +106,11 @@ flowchart LR
 - [ ] `https://<vercel>/demo/fitness-quiz` відкривається; воронка проходиться до пейволу.
 - [ ] Оплата тестовою карткою → «You're in!» (через 1–2 с, або до хвилини, якщо API прокидався).
 - [ ] `/admin/demo` без сесії → відкривається власна копія демо (`/admin/try-…`), у ній можна поставити тест на паузу й змінити воронку.
-- [ ] Форма входу за email відповідає «Email sign-in is not available on this demo yet».
+- [ ] На `/admin/login` немає форми email (`EMAIL_SIGN_IN=false`); з ключами Google є «Continue with Google», і вхід працює.
 - [ ] `GET /readyz` на Render — `ok`; `GET https://<vercel>/api/ops/queues` з `OPS_TOKEN` — `outbox.pending` і
       `webhooks.dead` нульові.
-- [ ] Після 15+ хв тиші відкрити адмінку: перший запит чекає, поки Render прокинеться (до хвилини), і завершується
-      успішно, а не сторінкою-заглушкою Render.
+- [ ] Після 15+ хв тиші відкрити адмінку: вгорі банер «Waking up the server… N s», а коли Render прокинеться (до
+      хвилини) — банер зникає і сторінка працює, без сторінки-заглушки Render.
 - [ ] Заголовки: `curl -sI https://<vercel>/demo/fitness-quiz` містить `Content-Security-Policy`.
 
 ## Трейси в проді (необов'язково)

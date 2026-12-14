@@ -6,8 +6,9 @@ import { resolve } from 'node:path';
 const local: Record<string, string> = {};
 config({ path: resolve(__dirname, '../apps/api/.env'), quiet: true, processEnv: local });
 
-export const WEB_PORT = 3100;
-export const API_PORT = 4100;
+// Overridable for when another local project already holds a port.
+export const WEB_PORT = Number(process.env['E2E_WEB_PORT'] ?? 3100);
+export const API_PORT = Number(process.env['E2E_API_PORT'] ?? 4100);
 export const WEB_URL = `http://localhost:${WEB_PORT}`;
 
 const required = (name: string) => {

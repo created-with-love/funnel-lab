@@ -15,7 +15,9 @@ A full-stack portfolio project: **Next.js 16 · NestJS 12 · PostgreSQL · Redis
 
 ## What works today
 
-- **Magic link sign-in** with cookie sessions; for reviewers, no email needed: a **personal demo sandbox** (a copy of the demo
+- **Sign in with Google** (OAuth code flow with PKCE, done by the API; the first sign-in creates the account and a workspace),
+  **magic links** where email is configured, and a **Cloudflare Turnstile** bot check on every way in. Cookie sessions.
+  The admin says when the free-tier API is waking up instead of looking frozen. For reviewers, no email needed: a **personal demo sandbox** (a copy of the demo
   with full rights, deleted after 24 hours); the link `/admin/demo` opens one too.
 - **Funnel editor**: the config as JSON (line numbers, problems highlighted on their lines, copy / paste / format) side by side
   with a field-by-field form of the same draft; both run the API's checks on every keystroke.

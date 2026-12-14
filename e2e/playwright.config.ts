@@ -40,6 +40,9 @@ export default defineConfig({
         REVALIDATE_SECRET,
         // Payment webhooks arrive twice and out of order, like on a provider's bad day: the flow must still work.
         FAKE_PROVIDER_CHAOS: 'true',
+        // Google sign-in is on, so the button and the redirect to Google are tested; Google itself is stubbed in the test.
+        GOOGLE_CLIENT_ID: 'e2e-client.apps.googleusercontent.com',
+        GOOGLE_CLIENT_SECRET: 'e2e-google-secret',
       },
     },
     {

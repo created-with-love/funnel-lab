@@ -8,6 +8,37 @@ test.describe('sign-in', () => {
     await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible();
   });
 
+  test('Continue with Google goes to Google with state and PKCE; a failed or cancelled return says why', async ({ page }) => {
+    await page.route('https://accounts.google.com/**', (route) => route.fulfill({ contentType: 'text/html', body: '<h1>Google stub</h1>' }));
+    await page.goto('/admin/login?next=/admin/some-workspace');
+    await page.getByRole('button', { name: 'Continue with Google' }).click();
+    await expect(page.getByRole('heading', { name: 'Google stub' })).toBeVisible();
+    const url = new URL(page.url());
+    expect(url.searchParams.get('redirect_uri')).toMatch(/\/api\/auth\/google\/callback$/);
+    expect(url.searchParams.get('code_challenge_method')).toBe('S256');
+
+    // Google sends the browser back with a state this browser did not start: refused, and the page says so.
+    await page.goto('/api/auth/google/callback?code=x&state=forged');
+    await expect(page).toHaveURL(/\/admin\/login\?error=google-failed/);
+    await expect(page.locator('.error[role="alert"]')).toHaveText('Google sign-in did not finish. Try again.');
+    await page.goto('/admin/login?error=google-cancelled');
+    await expect(page.locator('.error[role="alert"]')).toContainText('cancelled');
+  });
+
+  test('a sleeping server is explained while it wakes up, and the click still goes through', async ({ page }) => {
+    // The free host's cold start, shortened: the liveness check answers only after a few seconds.
+    await page.route('**/api/healthz', async (route) => {
+      await new Promise((r) => setTimeout(r, 3_000));
+      await route.continue();
+    });
+    await page.goto('/admin/login');
+    await expect(page.getByRole('status')).toContainText('Waking up the server');
+    await expect(page.getByRole('status')).toContainText('free hosting');
+    await page.getByRole('button', { name: 'Try the demo: your own workspace' }).click();
+    await page.waitForURL(/\/admin\/try-[a-f0-9]+$/);
+    await expect(page.getByText('Waking up the server')).toHaveCount(0);
+  });
+
   test('validates the email in the browser before calling the API', async ({ page }) => {
     await page.goto('/admin/login');
     await page.getByLabel('Email').fill('not-an-email');

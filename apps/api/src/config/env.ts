@@ -41,6 +41,12 @@ const Env = z
      * promising a link that never arrives. Reviewers use the read-only demo workspace.
      */
     EMAIL_SIGN_IN: z.stringbool().default(true),
+    /** Google sign-in (OAuth 2.0 web client). Both or neither; unset → no Google button. */
+    GOOGLE_CLIENT_ID: z.preprocess((v) => (v === '' ? undefined : v), z.string().min(10).optional()),
+    GOOGLE_CLIENT_SECRET: z.preprocess((v) => (v === '' ? undefined : v), z.string().min(10).optional()),
+    /** Cloudflare Turnstile bot check on every way in. Both or neither; unset → no check (development, tests). */
+    TURNSTILE_SITE_KEY: z.preprocess((v) => (v === '' ? undefined : v), z.string().min(10).optional()),
+    TURNSTILE_SECRET_KEY: z.preprocess((v) => (v === '' ? undefined : v), z.string().min(10).optional()),
     /**
      * Shared with the web app, which stamps it on every request it proxies. When set, requests without it are refused
      * (except health checks and signed webhooks): the API's own URL is public, and a direct call could otherwise forge
@@ -49,6 +55,9 @@ const Env = z
     EDGE_PROXY_SECRET: z.preprocess((v) => (v === '' ? undefined : v), z.string().min(24, 'Use at least 24 random characters').optional()),
   })
   .superRefine((env, ctx) => {
+    for (const [a, b] of [['GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET'], ['TURNSTILE_SITE_KEY', 'TURNSTILE_SECRET_KEY']] as const) {
+      if (!env[a] !== !env[b]) ctx.addIssue({ code: 'custom', path: [env[a] ? b : a], message: `Set together with ${env[a] ? a : b}` });
+    }
     // 0 is wrong behind a CDN (every visitor shares one bucket), too many lets clients spoof their IP: no safe guess.
     if (env.NODE_ENV === 'production' && !env.EDGE_PROXY_SECRET) {
       ctx.addIssue({ code: 'custom', path: ['EDGE_PROXY_SECRET'], message: 'Required in production (the same value as in the web app)' });

@@ -16,8 +16,29 @@ const funnelName = z.string().trim().pipe(safeString(80).min(1, 'Enter a name'))
 
 // ---- auth ----
 
-export const MagicLinkRequest = z.object({ email: z.email().max(254) });
+/** The Cloudflare Turnstile token from the sign-in page. Required by the API only when Turnstile is configured. */
+const turnstileToken = z.string().min(1).max(2048).optional();
+
+export const MagicLinkRequest = z.object({ email: z.email().max(254), turnstileToken });
 export type MagicLinkRequest = z.infer<typeof MagicLinkRequest>;
+
+export const SandboxRequest = z.object({ turnstileToken }).default({});
+export type SandboxRequest = z.infer<typeof SandboxRequest>;
+
+/** Where to land after signing in: only admin pages ("/adminfoo" and "//evil.example" are not). */
+export const AdminPath = z.string().max(200).regex(/^\/admin(\/[A-Za-z0-9._~\-/]*)?$/).refine((p) => !p.includes('//') && !/(^|\/)\.\.?(\/|$)/.test(p));
+
+export const GoogleStartRequest = z.object({ turnstileToken, next: AdminPath.optional() });
+export type GoogleStartRequest = z.infer<typeof GoogleStartRequest>;
+
+/** Which ways in this deployment offers, so the sign-in page shows only the ones that work. */
+export const AuthOptions = z.object({
+  email: z.boolean(),
+  google: z.boolean(),
+  /** Public Turnstile site key; null when the bot check is off (development, tests). */
+  turnstileSiteKey: z.string().nullable(),
+});
+export type AuthOptions = z.infer<typeof AuthOptions>;
 
 export const MagicLinkVerify = z.object({ token: z.string().min(20).max(200) });
 export type MagicLinkVerify = z.infer<typeof MagicLinkVerify>;

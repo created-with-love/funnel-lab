@@ -72,26 +72,30 @@ export class AuthService {
       });
       if (claimed.count !== 1) throw new UnauthorizedException('This sign-in link is invalid or expired');
       const { email } = await tx.magicLinkToken.findUniqueOrThrow({ where: { tokenHash } });
-
-      const existing = await tx.user.findUnique({ where: { email } });
-      if (existing) return existing;
-      const created = await tx.user.create({ data: { email } });
-      const local = email.split('@')[0]!.replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 30) || 'workspace';
-      await tx.workspace.create({
-        data: {
-          name: `${local}'s workspace`,
-          // Random, not derived from the email: workspace slugs appear in public funnel URLs.
-          slug: `ws-${randomBytes(5).toString('hex')}`,
-          members: { create: { userId: created.id, role: 'owner' } },
-        },
-      });
-      return created;
+      return findOrCreateUser(tx, email);
     });
     // Two first sign-ins for the same new address at once: the loser hits the unique email and rolls back
     // (its token claim too), so one retry finds the user the winner just created.
     const user = await claimAndUpsertUser().catch((err) =>
       err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002' ? claimAndUpsertUser() : Promise.reject(err),
     );
+    return this.createSession(user.id);
+  }
+
+  /**
+   * After Google confirmed the address. The same account as the email link for that address; the first sign-in
+   * creates it and a personal workspace. Replaces whatever session this browser had (a sandbox, say).
+   */
+  async googleSession(rawEmail: string, currentToken?: string): Promise<{ sessionToken: string; expiresAt: Date }> {
+    const email = rawEmail.toLowerCase();
+    // Addresses the app itself uses; nobody should own them on Google, but they must never map to those users.
+    if (email === DEMO_EMAIL || email.endsWith(SANDBOX_EMAIL_DOMAIN)) throw new UnauthorizedException('This address cannot sign in');
+    const upsert = () => this.prisma.$transaction((tx) => findOrCreateUser(tx, email));
+    // Two first sign-ins at once: the loser hits the unique email, and the retry finds the winner's user.
+    const user = await upsert().catch((err) =>
+      err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002' ? upsert() : Promise.reject(err),
+    );
+    if (currentToken) await this.destroySession(currentToken);
     return this.createSession(user.id);
   }
 
@@ -186,4 +190,21 @@ export class AuthService {
       })),
     };
   }
+}
+
+/** The user for this address; a new one gets a personal workspace. Call inside a transaction. */
+async function findOrCreateUser(tx: Prisma.TransactionClient, email: string) {
+  const existing = await tx.user.findUnique({ where: { email } });
+  if (existing) return existing;
+  const created = await tx.user.create({ data: { email } });
+  const local = email.split('@')[0]!.replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 30) || 'workspace';
+  await tx.workspace.create({
+    data: {
+      name: `${local}'s workspace`,
+      // Random, not derived from the email: workspace slugs appear in public funnel URLs.
+      slug: `ws-${randomBytes(5).toString('hex')}`,
+      members: { create: { userId: created.id, role: 'owner' } },
+    },
+  });
+  return created;
 }

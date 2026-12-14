@@ -59,6 +59,16 @@ services:
       # Copy this value to the Vercel project as REVALIDATE_SECRET.
       - key: REVALIDATE_SECRET
         generateValue: true
+      # Sign in with Google (docs/deploy.md, step 5). Without them the sign-in page offers only the demo sandbox.
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false
+      # Cloudflare Turnstile bot check on every way in (docs/deploy.md, step 5). Set both or neither.
+      - key: TURNSTILE_SITE_KEY
+        sync: false
+      - key: TURNSTILE_SECRET_KEY
+        sync: false
       # Copy this value to the Vercel project as EDGE_PROXY_SECRET: only requests through the web app are accepted.
       - key: EDGE_PROXY_SECRET
         generateValue: true
