@@ -34,13 +34,55 @@ test.describe('sign-in', () => {
     await page.goto('/admin/login');
     await expect(page.getByRole('status')).toContainText('Waking up the server');
     await expect(page.getByRole('status')).toContainText('free hosting');
-    await page.getByRole('button', { name: 'Try the demo: your own workspace' }).click();
+    await page.getByRole('button', { name: 'Try the demo without an account' }).click();
     await page.waitForURL(/\/admin\/try-[a-f0-9]+$/);
     await expect(page.getByText('Waking up the server')).toHaveCount(0);
   });
 
+  test('register with email and password: a kept workspace with the samples, then sign out and back in with the password', async ({ page }) => {
+    const email = uniqueEmail('reg');
+    await page.goto('/admin/login');
+    await page.getByRole('link', { name: 'Create one' }).click();
+    await expect(page.getByRole('heading', { name: 'Create an account' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Create account' })).toBeEnabled();
+    await page.getByLabel('Email').fill(email);
+    await page.getByLabel('Password', { exact: true }).fill('short');
+    await page.getByRole('button', { name: 'Create account' }).click();
+    await expect(page.locator('.error[role="alert"]')).toHaveText('Password: use at least 8 characters');
+    await page.getByLabel('Password', { exact: true }).fill('correct horse');
+    await page.getByRole('button', { name: 'Create account' }).click();
+
+    await page.waitForURL(/\/admin\/ws-[a-f0-9]+$/);
+    await expect(page.getByText(email)).toBeVisible();
+    await expect(page.getByText('Fitness quiz — yearly plan first')).toBeVisible();
+    await expect(page.getByText('deleted after')).toHaveCount(0); // a real workspace, not a 24-hour sandbox
+
+    // Same address again: one account per email.
+    await page.getByRole('button', { name: 'Sign out' }).click();
+    await page.waitForURL(/\/admin\/login/);
+    await page.goto('/admin/register');
+    await page.getByLabel('Email').fill(email);
+    await page.getByLabel('Password', { exact: true }).fill('another one');
+    await page.getByRole('button', { name: 'Create account' }).click();
+    await expect(page.locator('.error[role="alert"]')).toContainText('already exists');
+
+    await page.getByRole('link', { name: 'Sign in' }).click();
+    await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible(); // not the register page's fields while it leaves
+    await page.getByLabel('Email').fill(email);
+    await page.getByLabel('Password', { exact: true }).fill('wrong horse');
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+    await expect(page.locator('.error[role="alert"]')).toHaveText('Wrong email or password');
+    await page.getByRole('button', { name: 'Show password' }).click();
+    await expect(page.getByLabel('Password', { exact: true })).toHaveAttribute('type', 'text');
+    await page.getByLabel('Password', { exact: true }).fill('correct horse');
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+    await page.waitForURL(/\/admin\/ws-[a-f0-9]+$/);
+    await expect(page.getByText('Fitness quiz — yearly plan first')).toBeVisible();
+  });
+
   test('validates the email in the browser before calling the API', async ({ page }) => {
     await page.goto('/admin/login');
+    await page.getByRole('button', { name: 'Email me a sign-in link instead' }).click();
     await page.getByLabel('Email').fill('not-an-email');
     await page.getByRole('button', { name: 'Send me a link' }).click();
     await expect(page.locator('.error[role="alert"]')).toHaveText('Enter a valid email');
@@ -49,6 +91,7 @@ test.describe('sign-in', () => {
   test('magic link signs in, creates a personal workspace, and works only once', async ({ page, context }) => {
     const email = uniqueEmail('ann');
     await page.goto('/admin/login');
+    await page.getByRole('button', { name: 'Email me a sign-in link instead' }).click();
     await page.getByLabel('Email').fill(email);
     await page.getByRole('button', { name: 'Send me a link' }).click();
     const link = await page.getByRole('link', { name: 'Open the sign-in link' }).getAttribute('href');
@@ -72,6 +115,7 @@ test.describe('sign-in', () => {
 
     // "/adminfoo" starts with "/admin" but is not an admin page: sign-in lands on the workspace instead.
     await page.goto('/admin/login?next=/adminfoo');
+    await page.getByRole('button', { name: 'Email me a sign-in link instead' }).click();
     await page.getByLabel('Email').fill(uniqueEmail('next'));
     await page.getByRole('button', { name: 'Send me a link' }).click();
     await page.getByRole('link', { name: 'Open the sign-in link' }).click();

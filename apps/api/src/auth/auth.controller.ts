@@ -1,6 +1,6 @@
 import { Body, Controller, Get, HttpCode, Inject, NotFoundException, Post, Query, Req, Res, ServiceUnavailableException } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
-import { GoogleStartRequest, MagicLinkRequest, MagicLinkVerify, SandboxRequest, type AuthOptions, type Me } from '@funnel-lab/contracts';
+import { GoogleStartRequest, MagicLinkRequest, PasswordLoginRequest, RegisterRequest, MagicLinkVerify, SandboxRequest, type AuthOptions, type Me } from '@funnel-lab/contracts';
 import type { Response } from 'express';
 import { ENV, type Env } from '../config/env';
 import { CurrentUser, Public, SESSION_COOKIE, type AppRequest, type AuthUser } from '../common/http';
@@ -24,6 +24,28 @@ export class AuthController {
   @Get('auth/options')
   options(): AuthOptions {
     return { email: this.env.EMAIL_SIGN_IN, google: this.google.enabled, turnstileSiteKey: this.turnstile.enabled ? this.env.TURNSTILE_SITE_KEY! : null };
+  }
+
+  @Public()
+  @Throttle({ default: { limit: 5, ttl: 60_000 } })
+  @Post('auth/register')
+  @HttpCode(204)
+  async register(@Body(new ZodPipe(RegisterRequest)) body: RegisterRequest, @Req() req: AppRequest, @Res({ passthrough: true }) res: Response) {
+    await this.turnstile.check(body.turnstileToken, req.ip ?? 'unknown');
+    const token: unknown = req.cookies?.[SESSION_COOKIE];
+    const session = await this.auth.register(body.email, body.password, req.ip ?? 'unknown', isTokenShaped(token) ? token : undefined);
+    this.setCookie(res, session.sessionToken, session.expiresAt);
+  }
+
+  @Public()
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  @Post('auth/login')
+  @HttpCode(204)
+  async login(@Body(new ZodPipe(PasswordLoginRequest)) body: PasswordLoginRequest, @Req() req: AppRequest, @Res({ passthrough: true }) res: Response) {
+    await this.turnstile.check(body.turnstileToken, req.ip ?? 'unknown');
+    const token: unknown = req.cookies?.[SESSION_COOKIE];
+    const session = await this.auth.passwordLogin(body.email, body.password, isTokenShaped(token) ? token : undefined);
+    this.setCookie(res, session.sessionToken, session.expiresAt);
   }
 
   /** Step 1 of Google sign-in: answers with Google's URL; the browser goes there. */

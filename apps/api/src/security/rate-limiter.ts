@@ -69,6 +69,12 @@ export class RateLimiter implements ThrottlerStorage {
     }
   }
 
+  /** Forgets a key, e.g. failed sign-ins after a successful one. Best effort, like the rest of the limiter. */
+  async reset(key: string): Promise<void> {
+    if (!this.redis.isAvailable()) return;
+    await this.redis.del(`rl:${key}`, `rl:${key}:blocked`).catch((err: Error) => this.warn(`Rate limit reset skipped (${key}): ${err.message}`));
+  }
+
   /** @nestjs/throttler storage contract (times in seconds), so the global guard shares the same Redis counters. */
   async increment(key: string, ttl: number, limit: number, blockDuration: number, throttlerName: string): Promise<ThrottlerStorageRecord> {
     const r = await this.consume(`${throttlerName}:${key}`, limit, ttl, blockDuration);

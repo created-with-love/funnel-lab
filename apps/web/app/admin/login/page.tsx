@@ -1,92 +1,74 @@
 'use client';
 
-import { AdminPath, MagicLinkRequest, type AuthOptions } from '@funnel-lab/contracts';
+import { MagicLinkRequest, PasswordLoginRequest } from '@funnel-lab/contracts';
+import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useEffect, useRef, useState, type FormEvent } from 'react';
-import { useTurnstile } from '@/components/auth/turnstile';
+import { BotCheck, GoogleIcon, PasswordInput, useAuthPage, waitLabel } from '@/components/auth/auth-kit';
 import { api, ApiError } from '@/lib/api';
-import { ensureAwake, useServerWake } from '@/lib/server-wake';
+import { ensureAwake } from '@/lib/server-wake';
 
 const GOOGLE_ERRORS: Record<string, string> = {
   'google-cancelled': 'Google sign-in was cancelled. Pick an account to continue.',
   'google-failed': 'Google sign-in did not finish. Try again.',
 };
 
-type Action = 'google' | 'email' | 'demo';
+type Action = 'google' | 'password' | 'link' | 'demo';
 
 function LoginForm() {
   const router = useRouter();
   const params = useSearchParams();
   const next = params.get('next') ?? '/admin';
   const autoDemo = /^\/admin\/demo(\/|$)/.test(next);
-  const [options, setOptions] = useState<AuthOptions | null>(null);
-  const [optionsError, setOptionsError] = useState<string | null>(null);
+  const page = useAuthPage(next);
+  const { options, optionsError, wake, bot } = page;
   const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  // Email links exist only where email delivery does (development, tests); the password form is the default.
+  const [mode, setMode] = useState<'password' | 'link'>('password');
   const [error, setError] = useState<string | null>(GOOGLE_ERRORS[params.get('error') ?? ''] ?? null);
-  // Separate from the sign-in error: a busy demo (429, or 503 when the sandbox cap is reached) is not a wrong address.
+  // Separate from the sign-in error: a busy demo (429, or 503 when the sandbox cap is reached) is not a wrong password.
   const [demoError, setDemoError] = useState<{ busy: boolean; text: string } | null>(null);
   const [devLink, setDevLink] = useState<string | null>(null);
   const [sent, setSent] = useState(false);
   const [busy, setBusy] = useState<Action | null>(null);
-  const wake = useServerWake();
-  const bot = useTurnstile(options?.turnstileSiteKey);
 
-  // What this deployment offers; the first request also wakes a sleeping API (the notice explains the wait).
-  // Again once a wake-up that had given up succeeds ("Try again" in the notice).
-  useEffect(() => {
-    if (options || (optionsError && wake.status !== 'ready')) return;
-    let cancelled = false;
-    setOptionsError(null);
-    ensureAwake()
-      .then(() => api<AuthOptions>('/auth/options'))
-      .then((o) => !cancelled && setOptions(o))
-      .catch((err) => !cancelled && setOptionsError(err instanceof ApiError ? err.message : 'The server is not answering. Reload the page in a minute.'));
-    return () => {
-      cancelled = true;
-    };
-  }, [wake.status]);
+  const label = (text: string, action: Action) => waitLabel(text, busy === action, wake);
+  const disabled = busy !== null || !page.ready;
 
-  const waitLabel = (label: string, action: Action) =>
-    busy !== action ? label : wake.status === 'waking' ? `Waiting for the server… ${wake.seconds} s` : 'One moment…';
-  const disabled = busy !== null || !options || !bot.ready;
-
-  async function google() {
-    setBusy('google');
+  async function run(action: Action, work: () => Promise<void>) {
+    setBusy(action);
     setError(null);
     try {
       await ensureAwake();
-      const target = AdminPath.safeParse(next);
-      const { url } = await api<{ url: string }>('/auth/google', {
-        method: 'POST',
-        body: { turnstileToken: bot.take(), ...(target.success && !autoDemo ? { next: target.data } : {}) },
-      });
-      window.location.assign(url);
+      await work();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Something went wrong');
       setBusy(null);
     }
   }
 
-  async function submit(e: FormEvent) {
+  function signIn(e: FormEvent) {
     e.preventDefault();
     // Same zod schema as the API: instant feedback, and the server still validates.
+    const parsed = PasswordLoginRequest.safeParse({ email, password });
+    if (!parsed.success) return setError('Enter your email and password');
+    void run('password', async () => {
+      await api('/auth/login', { method: 'POST', body: { ...parsed.data, turnstileToken: bot.take() } });
+      router.replace(page.target);
+    });
+  }
+
+  function sendLink(e: FormEvent) {
+    e.preventDefault();
     const parsed = MagicLinkRequest.safeParse({ email });
     if (!parsed.success) return setError('Enter a valid email');
-    setBusy('email');
-    setError(null);
-    try {
-      await ensureAwake();
-      const res = await api<{ sent: boolean; devLink?: string }>('/auth/magic-link', {
-        method: 'POST',
-        body: { ...parsed.data, turnstileToken: bot.take() },
-      });
+    void run('link', async () => {
+      const res = await api<{ sent: boolean; devLink?: string }>('/auth/magic-link', { method: 'POST', body: { ...parsed.data, turnstileToken: bot.take() } });
       setSent(true);
       setDevLink(res.devLink ?? null);
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Something went wrong');
-    } finally {
       setBusy(null);
-    }
+    });
   }
 
   /** A personal copy of the demo with full rights: create, edit, start and pause anything. */
@@ -108,13 +90,13 @@ function LoginForm() {
   // as soon as the server is up and the bot check has passed.
   const started = useRef(false);
   useEffect(() => {
-    if (autoDemo && options && bot.ready && !started.current) {
+    if (autoDemo && page.ready && !started.current) {
       started.current = true;
       void sandbox();
     }
   });
 
-  const ownAccount = options && (options.google || options.email);
+  const registerHref = next === '/admin' ? '/admin/register' : `/admin/register?next=${encodeURIComponent(next)}`;
 
   return (
     <main className="container" style={{ maxWidth: 440, paddingTop: 80 }}>
@@ -124,14 +106,27 @@ function LoginForm() {
         {optionsError && <p className="error" role="alert">{optionsError}</p>}
 
         {options?.google && (
-          <button type="button" className="btn btn-google" onClick={google} disabled={disabled}>
-            <GoogleIcon />
-            {waitLabel('Continue with Google', 'google')}
-          </button>
+          <>
+            <button type="button" className="btn btn-google" onClick={() => void run('google', page.google)} disabled={disabled}>
+              <GoogleIcon />
+              {label('Continue with Google', 'google')}
+            </button>
+            <div className="divider">or with email</div>
+          </>
         )}
 
-        {options?.email && options.google && <div className="divider">or with a link by email</div>}
-        {options?.email &&
+        {options && mode === 'password' && (
+          <form className="stack" onSubmit={signIn} noValidate>
+            <label>
+              Email
+              <input className="input" type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} required />
+            </label>
+            <PasswordInput value={password} onChange={setPassword} autoComplete="current-password" />
+            <button className="btn btn-primary" disabled={disabled}>{label('Sign in', 'password')}</button>
+          </form>
+        )}
+
+        {options && mode === 'link' &&
           (sent ? (
             <div className="stack">
               <p>We sent a sign-in link to <b>{email}</b>. It works once and expires in 15 minutes.</p>
@@ -142,32 +137,37 @@ function LoginForm() {
               )}
             </div>
           ) : (
-            <form className="stack" onSubmit={submit} noValidate>
+            <form className="stack" onSubmit={sendLink} noValidate>
               <label>
                 Email
                 <input className="input" type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} required />
               </label>
-              <button className="btn btn-primary" disabled={disabled}>{waitLabel('Send me a link', 'email')}</button>
+              <button className="btn btn-primary" disabled={disabled}>{label('Send me a link', 'link')}</button>
             </form>
           ))}
 
         {error && <p className="error" role="alert">{error}</p>}
-        {ownAccount && (
-          <p className="muted small" style={{ margin: 0 }}>
-            New here? The first sign-in creates your account and an empty workspace of your own. By signing in you accept
-            the <a href="/terms">terms</a> and the <a href="/privacy">privacy policy</a>.
+        {options && (
+          <p className="small" style={{ margin: 0 }}>
+            No account yet? <Link href={registerHref}>Create one</Link>
+            {options.email && (
+              <>
+                {' · '}
+                <button type="button" className="link-button" onClick={() => { setMode(mode === 'password' ? 'link' : 'password'); setError(null); }}>
+                  {mode === 'password' ? 'Email me a sign-in link instead' : 'Use a password instead'}
+                </button>
+              </>
+            )}
           </p>
         )}
-        {options && !ownAccount && (
-          <p className="muted small" style={{ margin: 0 }}>
-            Personal accounts are not open on this deployment yet. The demo below has every feature.
-          </p>
-        )}
+        <p className="muted small" style={{ margin: 0 }}>
+          By signing in you accept the <a href="/terms">terms</a> and the <a href="/privacy">privacy policy</a>.
+        </p>
 
         <hr style={{ border: 0, borderTop: '1px solid var(--border)', width: '100%' }} />
         <div className="stack" style={{ gap: 6 }}>
-          <button className="btn btn-primary" onClick={sandbox} disabled={disabled}>
-            {waitLabel('Try the demo: your own workspace', 'demo')}
+          <button className="btn" onClick={sandbox} disabled={disabled}>
+            {label('Try the demo without an account', 'demo')}
           </button>
           {demoError && (
             <p className={demoError.busy ? 'notice' : 'error'} role="alert" style={{ margin: 0 }}>
@@ -178,28 +178,9 @@ function LoginForm() {
             A private copy with sample funnels and A/B tests, no sign-up. Change anything; it is deleted after 24 hours.
           </p>
         </div>
-
-        {/* Cloudflare's widget: empty unless Cloudflare wants a click from this visitor. */}
-        <div ref={bot.ref} />
-        {bot.enabled && !bot.ready && !bot.failed && options && <p className="muted small" style={{ margin: 0 }}>Checking that you are not a bot…</p>}
-        {bot.failed && (
-          <p className="error" role="alert">
-            The bot check (Cloudflare Turnstile) could not run. Allow challenges.cloudflare.com in your blocker, or reload the page.
-          </p>
-        )}
+        <BotCheck bot={bot} show={Boolean(options)} />
       </div>
     </main>
-  );
-}
-
-function GoogleIcon() {
-  return (
-    <svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true">
-      <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z" />
-      <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z" />
-      <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z" />
-      <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z" />
-    </svg>
   );
 }
 

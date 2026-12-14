@@ -45,6 +45,7 @@ test.describe('access and security', () => {
       expect((await res.json()).devLink).toBeTruthy();
     }
     await page.goto('/admin/login');
+    await page.getByRole('button', { name: 'Email me a sign-in link instead' }).click();
     await page.getByLabel('Email').fill(email);
     await page.getByRole('button', { name: 'Send me a link' }).click();
     await expect(page.getByText(`We sent a sign-in link to ${email}`)).toBeVisible();

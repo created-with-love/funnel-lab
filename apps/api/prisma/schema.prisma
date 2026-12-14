@@ -19,6 +19,10 @@ enum Role {
 model User {
   id          String       @id @default(uuid()) @db.Uuid
   email       String       @unique
+  /// scrypt, see auth/passwords.ts. Null: signs in with Google or an email link only.
+  passwordHash  String?
+  /// Google or an email link confirmed the address. A password account starts unconfirmed (no email delivery yet).
+  emailVerified Boolean    @default(false)
   createdAt   DateTime     @default(now())
   memberships Membership[]
   sessions    Session[]

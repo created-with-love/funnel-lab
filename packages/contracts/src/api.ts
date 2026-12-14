@@ -22,6 +22,15 @@ const turnstileToken = z.string().min(1).max(2048).optional();
 export const MagicLinkRequest = z.object({ email: z.email().max(254), turnstileToken });
 export type MagicLinkRequest = z.infer<typeof MagicLinkRequest>;
 
+const password = z.string().min(8, 'Use at least 8 characters').max(128, 'Use at most 128 characters');
+
+export const RegisterRequest = z.object({ email: z.email().max(254), password, turnstileToken });
+export type RegisterRequest = z.infer<typeof RegisterRequest>;
+
+/** No length rule on sign-in beyond a sane maximum: the rule is for new passwords. */
+export const PasswordLoginRequest = z.object({ email: z.email().max(254), password: z.string().min(1).max(128), turnstileToken });
+export type PasswordLoginRequest = z.infer<typeof PasswordLoginRequest>;
+
 export const SandboxRequest = z.object({ turnstileToken }).default({});
 export type SandboxRequest = z.infer<typeof SandboxRequest>;
 

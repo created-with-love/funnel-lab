@@ -15,7 +15,9 @@ A full-stack portfolio project: **Next.js 16 · NestJS 12 · PostgreSQL · Redis
 
 ## What works today
 
-- **Sign in with Google** (OAuth code flow with PKCE, done by the API; the first sign-in creates the account and a workspace),
+- **Accounts**: sign up with **email and password** (scrypt) or **Google** (OAuth code flow with PKCE, done by the API); a new
+  account starts with the sample funnels and A/B tests and keeps everything you create. Google takes over an unconfirmed
+  password account for the real owner of the address,
   **magic links** where email is configured, and a **Cloudflare Turnstile** bot check on every way in. Cookie sessions.
   The admin says when the free-tier API is waking up instead of looking frozen. For reviewers, no email needed: a **personal demo sandbox** (a copy of the demo
   with full rights, deleted after 24 hours); the link `/admin/demo` opens one too.

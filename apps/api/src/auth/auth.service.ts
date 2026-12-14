@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { Inject, Injectable, Logger, ServiceUnavailableException, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, ConflictException, HttpException, HttpStatus, Inject, Injectable, Logger, ServiceUnavailableException, UnauthorizedException } from '@nestjs/common';
 import { ENV, type Env } from '../config/env';
 import { createDemoContent, MAX_SANDBOXES, SANDBOX_EMAIL_DOMAIN, SANDBOX_TTL_MS, SANDBOXES_PER_IP_PER_DAY } from '../demo/demo-content';
 import { Prisma } from '../generated/prisma/client';
@@ -7,6 +7,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import type { AuthUser } from '../common/http';
 import { QueueService } from '../queue/queue.service';
 import { RateLimiter } from '../security/rate-limiter';
+import { hashPassword, verifyPassword } from './passwords';
 import { hashToken, newToken } from './tokens';
 
 const MAGIC_LINK_TTL_MS = 15 * 60 * 1000;
@@ -15,6 +16,13 @@ const MAGIC_LINKS_PER_EMAIL = 5;
 /** Same as the link TTL: while the address is over its limit, the links it already got are still valid. */
 const MAGIC_LINK_WINDOW_MS = MAGIC_LINK_TTL_MS;
 export const DEMO_EMAIL = 'demo@funnel-lab.dev';
+/** Wrong passwords per address before a pause; on top of the per-IP limit, against guessing one account from many IPs. */
+const PASSWORD_ATTEMPTS = 10;
+const PASSWORD_WINDOW_MS = 15 * 60 * 1000;
+const ACCOUNTS_PER_IP_PER_DAY = 5;
+/** A new account gets ~1,600 sample rows (the same as a sandbox): more than the 5 s default on a cold free tier. */
+const WITH_SAMPLES_TX = { maxWait: 10_000, timeout: 20_000 };
+const isReserved = (email: string) => email === DEMO_EMAIL || email.endsWith(SANDBOX_EMAIL_DOMAIN);
 
 @Injectable()
 export class AuthService {
@@ -72,7 +80,7 @@ export class AuthService {
       });
       if (claimed.count !== 1) throw new UnauthorizedException('This sign-in link is invalid or expired');
       const { email } = await tx.magicLinkToken.findUniqueOrThrow({ where: { tokenHash } });
-      return findOrCreateUser(tx, email);
+      return confirmedUser(tx, email, false);
     });
     // Two first sign-ins for the same new address at once: the loser hits the unique email and rolls back
     // (its token claim too), so one retry finds the user the winner just created.
@@ -89,14 +97,63 @@ export class AuthService {
   async googleSession(rawEmail: string, currentToken?: string): Promise<{ sessionToken: string; expiresAt: Date }> {
     const email = rawEmail.toLowerCase();
     // Addresses the app itself uses; nobody should own them on Google, but they must never map to those users.
-    if (email === DEMO_EMAIL || email.endsWith(SANDBOX_EMAIL_DOMAIN)) throw new UnauthorizedException('This address cannot sign in');
-    const upsert = () => this.prisma.$transaction((tx) => findOrCreateUser(tx, email));
+    if (isReserved(email)) throw new UnauthorizedException('This address cannot sign in');
+    const upsert = () => this.prisma.$transaction((tx) => confirmedUser(tx, email, true), WITH_SAMPLES_TX);
     // Two first sign-ins at once: the loser hits the unique email, and the retry finds the winner's user.
     const user = await upsert().catch((err) =>
       err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002' ? upsert() : Promise.reject(err),
     );
     if (currentToken) await this.destroySession(currentToken);
     return this.createSession(user.id);
+  }
+
+  /**
+   * A new account with email and password, signed in at once. Its workspace starts with the sample funnels and A/B tests,
+   * like a sandbox, but it is kept. The address is not confirmed (no email delivery yet): see `confirmedUser`.
+   */
+  async register(rawEmail: string, password: string, ip: string, currentToken?: string): Promise<{ sessionToken: string; expiresAt: Date }> {
+    const email = rawEmail.toLowerCase();
+    if (isReserved(email)) throw new BadRequestException('This address cannot be used');
+    // Each account is ~1,600 sample rows that are kept: a daily cap per IP, as for sandboxes (off on a developer's machine).
+    const quota = this.env.NODE_ENV === 'development' ? { blocked: false } : await this.limiter.consume(`register:${hashToken(ip)}`, ACCOUNTS_PER_IP_PER_DAY, 24 * 3600_000);
+    if (quota.blocked) throw new HttpException('Enough new accounts from this network for today. Try again tomorrow, or try the demo.', HttpStatus.TOO_MANY_REQUESTS);
+    const exists = () => new ConflictException('An account with this email already exists. Sign in instead.');
+    const passwordHash = await hashPassword(password);
+    const user = await this.prisma
+      .$transaction(async (tx) => {
+        if (await tx.user.findUnique({ where: { email } })) throw exists();
+        const created = await tx.user.create({ data: { email, passwordHash } });
+        await createPersonalWorkspace(tx, created.id, email, true);
+        return created;
+      }, WITH_SAMPLES_TX)
+      .catch((err) => Promise.reject(err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002' ? exists() : err));
+    if (currentToken) await this.destroySession(currentToken);
+    return this.createSession(user.id);
+  }
+
+  /** One message for an unknown address, a wrong password and an account without one: the form does not tell them apart. */
+  async passwordLogin(rawEmail: string, password: string, currentToken?: string): Promise<{ sessionToken: string; expiresAt: Date }> {
+    const email = rawEmail.toLowerCase();
+    const attemptsKey = `password:${hashToken(email)}`;
+    const limit = await this.limiter.consume(attemptsKey, PASSWORD_ATTEMPTS, PASSWORD_WINDOW_MS);
+    if (limit.blocked) throw new HttpException('Too many sign-in attempts for this account. Try again in 15 minutes, or continue with Google.', HttpStatus.TOO_MANY_REQUESTS);
+    const user = await this.prisma.user.findUnique({ where: { email } });
+    // Always runs scrypt (against a dummy hash when there is no password), so timing does not reveal accounts.
+    const ok = await verifyPassword(password, user?.passwordHash ?? null);
+    if (!user || !ok) throw new UnauthorizedException('Wrong email or password');
+    // Only failures count towards the pause: signing in from a few devices is not guessing.
+    await this.limiter.reset(attemptsKey);
+    if (currentToken) await this.destroySession(currentToken);
+    // The hash may have gone while scrypt ran (the address owner just took the account over with Google): the session
+    // is created only if the password that was checked is still the account's.
+    const sessionToken = newToken();
+    const expiresAt = new Date(Date.now() + this.env.SESSION_TTL_DAYS * 24 * 3600 * 1000);
+    await this.prisma.$transaction(async (tx) => {
+      const still = await tx.$queryRaw<unknown[]>`SELECT 1 FROM "User" WHERE id = ${user.id}::uuid AND "passwordHash" = ${user.passwordHash} FOR UPDATE`;
+      if (still.length === 0) throw new UnauthorizedException('Wrong email or password');
+      await tx.session.create({ data: { tokenHash: hashToken(sessionToken), userId: user.id, expiresAt } });
+    });
+    return { sessionToken, expiresAt };
   }
 
   /** Read-only demo access for reviewers: no email needed. */
@@ -192,19 +249,35 @@ export class AuthService {
   }
 }
 
-/** The user for this address; a new one gets a personal workspace. Call inside a transaction. */
-async function findOrCreateUser(tx: Prisma.TransactionClient, email: string) {
+/**
+ * The user for an address that Google or an email link has just proven; a new one gets a personal workspace.
+ * An existing password account whose address was never confirmed is taken over by the proven owner: its password is
+ * removed and its sessions end. Otherwise anyone could register someone else's address first and keep a way in.
+ * Call inside a transaction.
+ */
+async function confirmedUser(tx: Prisma.TransactionClient, email: string, withSamples: boolean) {
   const existing = await tx.user.findUnique({ where: { email } });
-  if (existing) return existing;
-  const created = await tx.user.create({ data: { email } });
+  if (existing?.emailVerified) return existing;
+  if (existing) {
+    await tx.session.deleteMany({ where: { userId: existing.id } });
+    return tx.user.update({ where: { id: existing.id }, data: { emailVerified: true, passwordHash: null } });
+  }
+  const created = await tx.user.create({ data: { email, emailVerified: true } });
+  await createPersonalWorkspace(tx, created.id, email, withSamples);
+  return created;
+}
+
+async function createPersonalWorkspace(tx: Prisma.TransactionClient, userId: string, email: string, withSamples: boolean) {
   const local = email.split('@')[0]!.replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 30) || 'workspace';
-  await tx.workspace.create({
+  const workspace = await tx.workspace.create({
     data: {
       name: `${local}'s workspace`,
       // Random, not derived from the email: workspace slugs appear in public funnel URLs.
       slug: `ws-${randomBytes(5).toString('hex')}`,
-      members: { create: { userId: created.id, role: 'owner' } },
+      members: { create: { userId, role: 'owner' } },
     },
   });
-  return created;
+  // The sample funnels and A/B tests, so a new account shows every feature at once. Email links (development and
+  // tests) start empty.
+  if (withSamples) await createDemoContent(tx, workspace.id);
 }

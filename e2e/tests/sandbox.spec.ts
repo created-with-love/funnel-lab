@@ -4,7 +4,7 @@ import { config, showConfig } from './helpers';
 test.describe('demo sandbox', () => {
   test('a visitor gets their own demo: start and pause tests, edit a funnel field by field or as JSON', async ({ page }) => {
     await page.goto('/admin/login');
-    await page.getByRole('button', { name: 'Try the demo: your own workspace' }).click();
+    await page.getByRole('button', { name: 'Try the demo without an account' }).click();
     await page.waitForURL(/\/admin\/try-[0-9a-f]+$/);
     await expect(page.getByText('demo sandbox')).toBeVisible();
 
@@ -68,7 +68,7 @@ test.describe('demo sandbox', () => {
   // One sandbox for both checks: sandboxes are limited to 5 per IP per day, in tests too.
   test('a visitor keeps their A/B group when the API cannot answer; a first-step change the test would refuse is flagged before publishing', async ({ page, browser }) => {
     await page.goto('/admin/login');
-    await page.getByRole('button', { name: 'Try the demo: your own workspace' }).click();
+    await page.getByRole('button', { name: 'Try the demo without an account' }).click();
     await page.waitForURL(/\/admin\/try-[0-9a-f]+$/);
     const ws = new URL(page.url()).pathname.split('/')[2]!;
 

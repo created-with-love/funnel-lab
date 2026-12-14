@@ -4,9 +4,10 @@ let counter = 0;
 /** Unique per test: per-email rate limits and workspaces never leak between tests. */
 export const uniqueEmail = (prefix = 'user') => `${prefix}-${Date.now()}-${++counter}@example.com`;
 
-/** Signs in through the real UI: login form → dev sign-in link → workspace page. Returns the workspace slug. */
+/** Signs in through the real UI: login form → email link mode → dev sign-in link → workspace page. Returns the workspace slug. */
 export async function signIn(page: Page, email = uniqueEmail()): Promise<string> {
   await page.goto('/admin/login');
+  await page.getByRole('button', { name: 'Email me a sign-in link instead' }).click();
   await page.getByLabel('Email').fill(email);
   await page.getByRole('button', { name: 'Send me a link' }).click();
   await expect(page.getByText(`We sent a sign-in link to ${email}`)).toBeVisible();
