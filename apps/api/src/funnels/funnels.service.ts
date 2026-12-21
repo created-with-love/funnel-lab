@@ -205,6 +205,8 @@ export class FunnelsService {
   /**
    * Drop-off report over [from, to] (UTC days, at most 90): the live version's steps in order with their visitors
    * from the daily rollup, then checkouts opened and confirmed. The rollup runs every minute, two minutes behind.
+   * A step's `visitors` is visitor-days: the sum of per-day unique visitors, so someone back on another day counts again
+   * (per-day uniques can't be deduplicated across days; the web labels the column accordingly).
    */
   async report(workspaceId: string, id: string, from: string, to: string): Promise<FunnelReport> {
     const funnel = await this.find(workspaceId, id);
