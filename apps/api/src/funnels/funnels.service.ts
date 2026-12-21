@@ -203,9 +203,8 @@ export class FunnelsService {
   }
 
   /**
-   * Drop-off report over [from, to] (UTC days, at most 90): the live version's steps in order with their unique
-   * visitors over the whole range (raw events, one indexed range scan on funnelId + occurredAt), then checkouts
-   * opened and confirmed.
+   * Drop-off report over [from, to] (UTC days, at most 90): the live version's steps in order with their visitors
+   * from the daily rollup, then checkouts opened and confirmed. The rollup runs every minute, two minutes behind.
    */
   async report(workspaceId: string, id: string, from: string, to: string): Promise<FunnelReport> {
     const funnel = await this.find(workspaceId, id);
@@ -223,17 +222,10 @@ export class FunnelsService {
     if (!config) return empty;
     const until = new Date(end.getTime() + DAY_MS);
     const [rows, checkouts] = await Promise.all([
-      // Unique visitors over the whole range, from raw events: the rollup's per-day uniques can't be added up (someone
-      // who came back on 3 days would count 3 times, and a step could show more visitors than the one before it).
-      this.prisma.$queryRaw<{ stepId: string; visitors: number }[]>`
-        SELECT "stepId", COUNT(DISTINCT "visitorId")::int AS visitors
-        FROM "Event"
-        WHERE "funnelId" = ${id}::uuid AND "occurredAt" >= ${start} AND "occurredAt" < ${until}
-          AND name = 'step_view' AND "stepId" IS NOT NULL
-        GROUP BY "stepId"`,
+      this.prisma.dailyFunnelStat.groupBy({ by: ['stepId'], where: { funnelId: id, day: { gte: start, lte: end } }, _sum: { views: true } }),
       this.prisma.checkout.groupBy({ by: ['status'], where: { funnelId: id, createdAt: { gte: start, lt: until } }, _count: true }),
     ]);
-    const visitors = (stepId: string) => rows.find((r) => r.stepId === stepId)?.visitors ?? 0;
+    const visitors = (stepId: string) => rows.find((r) => r.stepId === stepId)?._sum.views ?? 0;
     const opened = checkouts.reduce((n, c) => n + c._count, 0);
     return {
       from,

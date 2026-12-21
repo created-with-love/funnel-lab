@@ -300,22 +300,18 @@ describe('funnel templates and copies', () => {
 });
 
 describe('funnel report and versions', () => {
-  it('drop-off per live step (unique visitors over the whole range), with checkouts; published versions load back', async () => {
+  it('drop-off per live step from the rollup over a date range, with checkouts; published versions load back', async () => {
     const { cookie, ws, funnel } = await ownerWithFunnel();
     const base = `/v1/workspaces/${ws}/funnels/${funnel.id}`;
     expect((await get(`${base}/report?from=2026-12-01&to=2026-12-07`, cookie).expect(200)).body).toMatchObject({ version: null, steps: [] });
     await post(`${base}/publish`, cookie).send({ revision: 0 }).expect(201);
-    const visitors = Array.from({ length: 20 }, () => crypto.randomUUID());
-    const view = (visitorId: string, stepId: string, d: string) => ({
-      id: crypto.randomUUID(), visitorId, funnelId: funnel.id, version: 1, name: 'step_view', stepId, occurredAt: new Date(`${d}T10:00:00Z`),
-    });
-    await ctx.prisma.event.createMany({
+    const day = (d: string) => new Date(`${d}T00:00:00Z`);
+    await ctx.prisma.dailyFunnelStat.createMany({
       data: [
-        ...visitors.slice(0, 10).map((v) => view(v, 'goal', '2026-12-01')),
-        // Two of them come back the next day: still 13 unique visitors over the range, not 15.
-        ...visitors.slice(8, 13).map((v) => view(v, 'goal', '2026-12-02')),
-        ...visitors.slice(8, 14).map((v) => view(v, 'focus', '2026-12-02')),
-        ...visitors.slice(14, 20).map((v) => view(v, 'goal', '2026-12-09')), // outside the range
+        { funnelId: funnel.id, day: day('2026-12-01'), stepId: 'goal', views: 10 },
+        { funnelId: funnel.id, day: day('2026-12-02'), stepId: 'goal', views: 5 },
+        { funnelId: funnel.id, day: day('2026-12-02'), stepId: 'focus', views: 6 },
+        { funnelId: funnel.id, day: day('2026-12-09'), stepId: 'goal', views: 100 }, // outside the range
       ],
     });
     const at = new Date('2026-12-03T12:00:00Z');
@@ -325,7 +321,7 @@ describe('funnel report and versions', () => {
       });
     }
     const report = (await get(`${base}/report?from=2026-12-01&to=2026-12-07`, cookie).expect(200)).body;
-    expect(report.steps[0]).toMatchObject({ stepId: 'goal', type: 'single', visitors: 13 });
+    expect(report.steps[0]).toMatchObject({ stepId: 'goal', type: 'single', visitors: 15 });
     expect(report.steps.find((s: { stepId: string }) => s.stepId === 'focus').visitors).toBe(6);
     expect(report).toMatchObject({ version: 1, checkoutStarts: 2, purchases: 1 });
     await get(`${base}/report?from=2026-12-07&to=2026-12-01`, cookie).expect(400);
