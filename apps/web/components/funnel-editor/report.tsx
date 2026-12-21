@@ -12,6 +12,8 @@ const pct = (n: number, of: number) => (of > 0 ? `${Math.round((n / of) * 100)}%
 /**
  * Where visitors drop off, over a date range (UTC days, from the daily rollup): the live version's steps in order,
  * each with its share of the first step and the loss from the step before, then checkouts opened and confirmed.
+ * Steps are visitor-days, not unique visitors: the rollup keeps per-day uniques, which can't be deduplicated across
+ * days, and demo traffic exists only in the rollup.
  */
 export function ReportCard({ ws, id }: { ws: string; id: string }) {
   const today = iso(new Date());
@@ -61,7 +63,11 @@ export function ReportCard({ ws, id }: { ws: string; id: string }) {
           <thead>
             <tr>
               <th>Step</th>
-              <th>Visitors</th>
+              <th>
+                <abbr title="Unique visitors per day, added up over the range: someone who came back on another day counts once for each day">
+                  Visitor-days
+                </abbr>
+              </th>
               <th>Of first step</th>
               <th>Lost on the way here</th>
             </tr>
@@ -84,7 +90,7 @@ export function ReportCard({ ws, id }: { ws: string; id: string }) {
         </table>
       )}
       <p className="muted small" style={{ margin: 0 }}>
-        UTC days, updated every minute. Steps count visitors per day (someone back on another day counts again); a branching funnel
+        UTC days, updated every minute. Steps count visitor-days: unique visitors per day, added up (someone back on another day counts once more); a branching funnel
         skips steps, so a branch or a merge shows no loss. Checkouts count every attempt, so they can exceed the paywall's visitors. Only visitors who allowed analytics are counted; checkouts count everyone.
       </p>
     </div>
